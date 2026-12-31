@@ -1044,7 +1044,7 @@ test("the public site exposes canonical, social, and crawler metadata", () => {
   assert.equal(application["@type"], "SoftwareApplication");
   assert.equal(application.url, canonical);
   assert.equal(application.image, socialImage);
-  assert.equal(application.softwareVersion, "0.4.5");
+  assert.equal(application.softwareVersion, "0.4.6");
   assert.match(robots, /^User-agent: \*$/m);
   assert.match(robots, /^Allow: \/$/m);
   assert.ok(robots.includes(`Sitemap: ${canonical}sitemap.xml`));
@@ -1063,4 +1063,19 @@ test("the social card is a real 1200 by 760 PNG", () => {
   assert.equal(image.readUInt32BE(16), 1200);
   assert.equal(image.readUInt32BE(20), 760);
   assert.ok(image.length > 50_000);
+});
+
+test("README security boundary matches the subprocess-free scanner", () => {
+  const readme = readFileSync(path.join(ROOT, "README.md"), "utf8");
+  const scanner = readFileSync(
+    path.join(ROOT, "skills", "shipskeptic", "scripts", "preflight.py"),
+    "utf8",
+  );
+
+  assert.doesNotMatch(scanner, /^import subprocess$/m);
+  assert.doesNotMatch(readme, /git tag --list/);
+  assert.match(
+    readme,
+    /does not spawn subprocesses or invoke Git\. It reads\s+tag refs directly from `\.git\/packed-refs` and `\.git\/refs\/tags`/,
+  );
 });

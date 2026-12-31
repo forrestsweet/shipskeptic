@@ -2,6 +2,15 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.4.6 - 2026-12-31
+
+- Corrected the README security boundary to state that the local Python
+  scanner does not spawn subprocesses or invoke Git. Git tag refs are read
+  directly from `.git/packed-refs` and `.git/refs/tags`.
+- Added a documentation regression check tying the public subprocess claim to
+  the scanner source.
+- Expanded verification to 60 Python tests and 45 dependency-free Node tests.
+
 ## 0.4.5 - 2026-12-31
 
 - Redacted authorization and auth assignments, Docker and Podman login

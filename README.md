@@ -63,7 +63,7 @@ node --test tests/site.test.mjs
 ```
 
 The 60-test Python suite covers the local scanner, CLI, GitHub Action,
-redaction, and fixtures. The 44-test Node suite covers the browser audit
+redaction, and fixtures. The 45-test Node suite covers the browser audit
 engine and GitHub API client with mocked responses; it needs Node.js 20 or
 newer and no packages.
 
@@ -88,7 +88,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: shipskeptic
-        uses: forrestsweet/shipskeptic@v0.4.5
+        uses: forrestsweet/shipskeptic@v0.4.6
         with:
           path: "."
           min-score: 90
@@ -210,8 +210,9 @@ Both modes are read-only and treat repository contents as untrusted text:
   evaluates scripts, links, or commands found in target files.
 - Both modes redact common token, password, authorization, and query-secret
   patterns before putting command text into evidence.
-- The only subprocess the local tool may run is `git tag --list` for a local
-  repository.
+- The local Python scanner does not spawn subprocesses or invoke Git. It reads
+  tag refs directly from `.git/packed-refs` and `.git/refs/tags`, using the
+  same root-anchored, no-follow file reads as the rest of the scanner.
 
 These safeguards reduce risk but do not make an untrusted repository harmless.
 For a repository you do not trust, run the local tool in a disposable virtual
