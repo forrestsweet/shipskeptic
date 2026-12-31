@@ -63,7 +63,7 @@ node --test tests/site.test.mjs
 ```
 
 The 53-test Python suite covers the local scanner, CLI, GitHub Action,
-redaction, and fixtures. The 38-test Node suite covers the browser audit
+redaction, and fixtures. The 40-test Node suite covers the browser audit
 engine and GitHub API client with mocked responses; it needs Node.js 20 or
 newer and no packages.
 
