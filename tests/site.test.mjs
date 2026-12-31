@@ -925,3 +925,60 @@ test("public repository loading returns file text without executing it", async (
     ),
   );
 });
+
+test("the public site exposes canonical, social, and crawler metadata", () => {
+  const site = path.join(ROOT, "site");
+  const html = readFileSync(path.join(site, "index.html"), "utf8");
+  const robots = readFileSync(path.join(site, "robots.txt"), "utf8");
+  const sitemap = readFileSync(path.join(site, "sitemap.xml"), "utf8");
+  const canonical = "https://forrestsweet.github.io/shipskeptic/";
+  const socialImage =
+    "https://forrestsweet.github.io/shipskeptic/assets/social-card.png";
+  const compactHtml = html.replace(/\s+/g, " ");
+
+  assert.ok(
+    compactHtml.includes(`<link rel="canonical" href="${canonical}" />`),
+  );
+  assert.ok(
+    compactHtml.includes(
+      `<meta property="og:url" content="${canonical}" />`,
+    ),
+  );
+  assert.ok(
+    compactHtml.includes(
+      `<meta property="og:image" content="${socialImage}" />`,
+    ),
+  );
+  assert.ok(
+    compactHtml.includes(
+      '<meta name="twitter:card" content="summary_large_image" />',
+    ),
+  );
+  const structuredData = html.match(
+    /<script type="application\/ld\+json">\s*([\s\S]*?)\s*<\/script>/,
+  );
+  assert.ok(structuredData, "expected JSON-LD metadata");
+  const application = JSON.parse(structuredData[1]);
+  assert.equal(application["@type"], "SoftwareApplication");
+  assert.equal(application.url, canonical);
+  assert.equal(application.image, socialImage);
+  assert.equal(application.softwareVersion, "0.4.4");
+  assert.match(robots, /^User-agent: \*$/m);
+  assert.match(robots, /^Allow: \/$/m);
+  assert.ok(robots.includes(`Sitemap: ${canonical}sitemap.xml`));
+  assert.ok(sitemap.includes(`<loc>${canonical}</loc>`));
+});
+
+test("the social card is a real 1200 by 760 PNG", () => {
+  const image = readFileSync(
+    path.join(ROOT, "site", "assets", "social-card.png"),
+  );
+  const signature = Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+  ]);
+
+  assert.ok(image.subarray(0, 8).equals(signature));
+  assert.equal(image.readUInt32BE(16), 1200);
+  assert.equal(image.readUInt32BE(20), 760);
+  assert.ok(image.length > 50_000);
+});

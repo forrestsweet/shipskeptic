@@ -2,6 +2,14 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## Unreleased
+
+- Added canonical, Open Graph, Twitter Card, and SoftwareApplication JSON-LD
+  metadata to the public browser preview.
+- Added a sitemap, crawler rules, and a 1200 by 760 PNG share card rendered
+  from the existing verified preflight output.
+- Expanded the dependency-free browser test suite to 40 tests.
+
 ## 0.4.4 - 2026-12-31
 
 - Consumed complete compound shell credential arguments, including escaped
