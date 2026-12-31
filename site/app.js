@@ -5,11 +5,16 @@ import {
   toMarkdown,
 } from "./audit.js";
 import { GitHubPreviewError, loadPublicRepository } from "./github.js";
+import {
+  SAMPLE_ANALYSIS,
+  SAMPLE_TARGET,
+} from "./sample.js";
 
 const form = document.querySelector("#repository-form");
 const input = document.querySelector("#repository-input");
 const submitButton = document.querySelector("#analyze-button");
 const examples = document.querySelectorAll("[data-repo-example]");
+const loadExampleButton = document.querySelector("#load-example");
 const states = {
   welcome: document.querySelector("#welcome-state"),
   loading: document.querySelector("#loading-state"),
@@ -23,6 +28,7 @@ const resultTarget = document.querySelector("#result-target");
 const resultMeta = document.querySelector("#result-meta");
 const resultScore = document.querySelector("#result-score");
 const resultVerdict = document.querySelector("#result-verdict");
+const resultMode = document.querySelector("#result-mode");
 const resultCounts = document.querySelector("#result-counts");
 const signalList = document.querySelector("#signal-list");
 const priorityList = document.querySelector("#priority-list");
@@ -176,19 +182,26 @@ function renderWarnings(warnings) {
   warningsBlock.hidden = false;
 }
 
-function renderResults(report, analysis, target) {
+function renderResults(report, analysis, target, { example = false } = {}) {
   currentReport = report;
   currentMarkdown = toMarkdown(report);
   const share = new URL(window.location.href);
   share.search = "";
   share.hash = "";
-  share.searchParams.set("repo", target.fullName);
+  if (example) {
+    share.searchParams.set("example", "1");
+  } else {
+    share.searchParams.set("repo", target.fullName);
+  }
   currentShareUrl = share.toString();
 
   resultTarget.replaceChildren(linkForTarget(target));
   const branch = analysis.metadata.default_branch || "default branch";
   const fileCount = analysis.files.length;
-  resultMeta.textContent = `${fileCount} public ${fileCount === 1 ? "file" : "files"} on ${branch}; read on ${new Date().toLocaleString()}.`;
+  resultMode.textContent = example ? "Bundled example" : "Browser preview";
+  resultMeta.textContent = example
+    ? `${fileCount} bundled fixture files; scored locally on ${new Date().toLocaleString()}. No GitHub API request was made.`
+    : `${fileCount} public ${fileCount === 1 ? "file" : "files"} on ${branch}; read on ${new Date().toLocaleString()}.`;
   resultScore.textContent = String(report.score);
   resultVerdict.textContent = report.verdict;
   resultCounts.replaceChildren(
@@ -200,6 +213,31 @@ function renderResults(report, analysis, target) {
   renderPriorities(report);
   renderWarnings(analysis.warnings);
   showState("results");
+}
+
+function loadExample({ updateUrl = true } = {}) {
+  if (activeRequest) {
+    activeRequest.abort();
+    activeRequest = null;
+  }
+  submitButton.disabled = false;
+  submitButton.textContent = "Analyze";
+  input.value = "";
+
+  if (updateUrl) {
+    const nextUrl = new URL(window.location.href);
+    nextUrl.search = "";
+    nextUrl.searchParams.set("example", "1");
+    window.history.replaceState(null, "", nextUrl);
+  }
+
+  const report = auditRepository({
+    files: SAMPLE_ANALYSIS.files,
+    contents: SAMPLE_ANALYSIS.contents,
+    target: SAMPLE_TARGET.fullName,
+  });
+  renderResults(report, SAMPLE_ANALYSIS, SAMPLE_TARGET, { example: true });
+  document.title = `${report.score}/100 - bundled example - ShipSkeptic`;
 }
 
 function errorTitleFor(error) {
@@ -324,6 +362,10 @@ for (const example of examples) {
   });
 }
 
+loadExampleButton.addEventListener("click", () => {
+  loadExample();
+});
+
 copyReportButton.addEventListener("click", () => {
   if (currentReport) {
     copyWithFeedback(copyReportButton, currentMarkdown);
@@ -336,8 +378,11 @@ copyLinkButton.addEventListener("click", () => {
   }
 });
 
-const queryTarget = new URLSearchParams(window.location.search).get("repo");
+const query = new URLSearchParams(window.location.search);
+const queryTarget = query.get("repo");
 if (queryTarget) {
   input.value = queryTarget;
   analyze(queryTarget, { updateUrl: false });
+} else if (query.get("example") === "1") {
+  loadExample({ updateUrl: false });
 }

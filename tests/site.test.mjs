@@ -20,6 +20,7 @@ import {
   loadPublicRepository,
   selectContentPaths,
 } from "../site/github.js";
+import { SAMPLE_ANALYSIS, SAMPLE_TARGET } from "../site/sample.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -1044,7 +1045,7 @@ test("the public site exposes canonical, social, and crawler metadata", () => {
   assert.equal(application["@type"], "SoftwareApplication");
   assert.equal(application.url, canonical);
   assert.equal(application.image, socialImage);
-  assert.equal(application.softwareVersion, "0.4.6");
+  assert.equal(application.softwareVersion, "0.4.7");
   assert.match(robots, /^User-agent: \*$/m);
   assert.match(robots, /^Allow: \/$/m);
   assert.ok(robots.includes(`Sitemap: ${canonical}sitemap.xml`));
@@ -1063,6 +1064,33 @@ test("the social card is a real 1200 by 760 PNG", () => {
   assert.equal(image.readUInt32BE(16), 1200);
   assert.equal(image.readUInt32BE(20), 760);
   assert.ok(image.length > 50_000);
+});
+
+test("the bundled browser example matches the public incomplete fixture", () => {
+  const fixture = path.join(ROOT, "examples", "sample-incomplete-repo");
+  const { files, contents } = loadDirectory(fixture);
+  const report = auditRepository({
+    files: SAMPLE_ANALYSIS.files,
+    contents: SAMPLE_ANALYSIS.contents,
+    target: SAMPLE_TARGET.fullName,
+  });
+
+  assert.deepEqual(SAMPLE_ANALYSIS.files, files);
+  assert.deepEqual(SAMPLE_ANALYSIS.contents, contents);
+  assert.equal(report.target, SAMPLE_TARGET.fullName);
+  assert.equal(report.score, 32);
+  assert.equal(report.verdict, "Not ready for a cold visitor");
+  assert.deepEqual(report.counts, { pass: 4, warn: 0, fail: 9 });
+});
+
+test("the public site offers the bundled example without the API", () => {
+  const site = path.join(ROOT, "site");
+  const html = readFileSync(path.join(site, "index.html"), "utf8");
+  const app = readFileSync(path.join(site, "app.js"), "utf8");
+
+  assert.match(html, /id="load-example"/);
+  assert.match(app, /query\.get\("example"\) === "1"/);
+  assert.match(app, /No GitHub API request was made\./);
 });
 
 test("README security boundary matches the subprocess-free scanner", () => {

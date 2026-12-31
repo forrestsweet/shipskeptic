@@ -23,6 +23,9 @@ hour per IP), reads selected files as inert text, and never executes target
 code. It cannot read local git tags, private repositories, or file history, so
 the local Python scanner remains the more complete check.
 
+Choose **See a real example report** on the page to score the repository's
+bundled 32/100 fixture locally in the browser without a GitHub API request.
+
 ## Why ShipSkeptic
 
 Maintainers often describe a project in terms of how it was built. A new visitor
@@ -63,7 +66,7 @@ node --test tests/site.test.mjs
 ```
 
 The 60-test Python suite covers the local scanner, CLI, GitHub Action,
-redaction, and fixtures. The 45-test Node suite covers the browser audit
+redaction, and fixtures. The 47-test Node suite covers the browser audit
 engine and GitHub API client with mocked responses; it needs Node.js 20 or
 newer and no packages.
 
@@ -88,7 +91,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: shipskeptic
-        uses: forrestsweet/shipskeptic@v0.4.6
+        uses: forrestsweet/shipskeptic@v0.4.7
         with:
           path: "."
           min-score: 90
