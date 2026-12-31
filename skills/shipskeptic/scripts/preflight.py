@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 
-VERSION = "0.4.1"
+VERSION = "0.4.2"
 MAX_TEXT_BYTES = 512_000
 SKIP_DIRS = {
     ".git",
@@ -88,7 +88,7 @@ SECRET_PATTERNS = (
         r"""(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"']+)"""
     ),
     re.compile(
-        r"(?i)\b((?:https?|ssh|git|ftp)://[^/\s\"']*:[^/\s\"']+)(?=@)"
+        r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s@\"']+(?=@)"
     ),
     re.compile(
         r"(?i)([?&](?:access_token|token|key|secret|password)=)"
@@ -110,13 +110,33 @@ class Signal:
 
 
 def read_text(path: Path, limit: int = MAX_TEXT_BYTES) -> str:
+    descriptor = -1
+    chunks: list[bytes] = []
     try:
-        if not stat.S_ISREG(path.stat().st_mode):
+        before = path.lstat()
+        if not stat.S_ISREG(before.st_mode):
             return ""
-        with path.open("rb") as handle:
-            data = handle.read(max(0, limit))
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+        flags |= getattr(os, "O_NOFOLLOW", 0)
+        descriptor = os.open(path, flags)
+        opened = os.fstat(descriptor)
+        if not stat.S_ISREG(opened.st_mode):
+            return ""
+        if (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino):
+            return ""
+        remaining = max(0, limit)
+        while remaining:
+            chunk = os.read(descriptor, min(65_536, remaining))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
     except OSError:
         return ""
+    finally:
+        if descriptor >= 0:
+            os.close(descriptor)
+    data = b"".join(chunks)
     return data.decode("utf-8", errors="replace").replace("\r\n", "\n")
 
 

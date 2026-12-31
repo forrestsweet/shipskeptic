@@ -2,6 +2,16 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.4.2 - 2026-12-31
+
+- Redacted URI user information for any scheme in Python and browser evidence,
+  including token-only usernames, while preserving the scheme and host.
+- Rejected symbolic links and changed file identities when reading scanner
+  inputs so private files cannot enter report evidence through a filesystem
+  race.
+- Added isolated multi-scheme URI, file-replacement, and open-failure regression
+  coverage.
+
 ## 0.4.1 - 2026-12-31
 
 - Packaged the installable Agent Skill in `skills/shipskeptic/` with its

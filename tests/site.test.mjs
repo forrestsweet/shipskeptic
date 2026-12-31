@@ -221,6 +221,24 @@ test("evidence redaction handles comma values and HTTP credentials", () => {
   assert.ok(output.match(/\[REDACTED\]/g).length >= values.length);
 });
 
+test("evidence redaction handles URI userinfo for any scheme", () => {
+  const cases = new Map([
+    ["https://alice:url-secret@example.com/repo", "https://[REDACTED]@example.com/repo"],
+    ["postgres://db-user:database-secret@db.example/app", "postgres://[REDACTED]@db.example/app"],
+    [
+      "mongodb+srv://service:cluster-secret@cluster.example/db",
+      "mongodb+srv://[REDACTED]@cluster.example/db",
+    ],
+    ["redis://:cache-secret@cache.example/0", "redis://[REDACTED]@cache.example/0"],
+    ["ssh://token-value@git.example/repo", "ssh://[REDACTED]@git.example/repo"],
+    ["https://example.com/public/path", "https://example.com/public/path"],
+  ]);
+
+  for (const [raw, expected] of cases) {
+    assert.equal(sanitizeEvidence(raw, 500), expected);
+  }
+});
+
 test("Markdown parsers, license detection, and command detection match helpers", () => {
   const readme =
     "# Demo\n\nOverview.\n\n## Quickstart\n\n```bash\npython3 demo.py --check\n```\n";

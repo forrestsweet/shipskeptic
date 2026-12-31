@@ -235,6 +235,48 @@ class ScanTests(unittest.TestCase):
         self.assertNotIn("README.md", files)
         self.assertEqual(report["signals"][0]["points"], 0)
 
+    def test_read_text_rejects_symlink_after_collection(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            readme = write(root, "README.md", "repository content")
+            outside = root.parent / (root.name + "-outside.txt")
+            outside.write_text("external secret", encoding="utf-8")
+            try:
+                self.assertIn("README.md", preflight.collect_files(root))
+                readme.unlink()
+                os.symlink(outside, readme)
+                content = preflight.read_text(readme)
+            finally:
+                outside.unlink(missing_ok=True)
+
+        self.assertEqual(content, "")
+
+    def test_read_text_rejects_file_identity_change(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            readme = write(root, "README.md", "repository content")
+            replacement = write(root, "replacement.txt", "external secret")
+            real_open = os.open
+
+            def open_replacement(path, flags, mode=0o777):
+                target = replacement if Path(path) == readme else path
+                return real_open(target, flags, mode)
+
+            with mock.patch.object(preflight.os, "open", side_effect=open_replacement):
+                content = preflight.read_text(readme)
+
+        self.assertEqual(content, "")
+
+    def test_read_text_handles_open_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            readme = Path(directory) / "README.md"
+            readme.write_text("repository content", encoding="utf-8")
+
+            with mock.patch.object(preflight.os, "open", side_effect=PermissionError):
+                content = preflight.read_text(readme)
+
+        self.assertEqual(content, "")
+
     def test_command_evidence_redacts_secret_like_values(self) -> None:
         token = "ghp_" + ("A" * 24)
         with tempfile.TemporaryDirectory() as directory:
@@ -306,6 +348,31 @@ class ScanTests(unittest.TestCase):
         for value in values:
             self.assertNotIn(value, evidence)
         self.assertGreaterEqual(evidence.count("[REDACTED]"), len(values))
+
+    def test_uri_userinfo_redaction_covers_schemes_and_token_usernames(self) -> None:
+        cases = {
+            "https://alice:url-secret@example.com/repo": (
+                "https://[REDACTED]@example.com/repo"
+            ),
+            "postgres://db-user:database-secret@db.example/app": (
+                "postgres://[REDACTED]@db.example/app"
+            ),
+            "mongodb+srv://service:cluster-secret@cluster.example/db": (
+                "mongodb+srv://[REDACTED]@cluster.example/db"
+            ),
+            "redis://:cache-secret@cache.example/0": (
+                "redis://[REDACTED]@cache.example/0"
+            ),
+            "ssh://token-value@git.example/repo": (
+                "ssh://[REDACTED]@git.example/repo"
+            ),
+            "https://example.com/public/path": "https://example.com/public/path",
+        }
+
+        for raw, expected in cases.items():
+            with self.subTest(raw=raw):
+                evidence = preflight.sanitize_evidence(raw, 500)
+                self.assertEqual(evidence, expected)
 
     def test_markdown_heading_parser_avoids_trailing_whitespace_backtracking(self) -> None:
         noisy = "# a" + (" " * 20_000) + "z"

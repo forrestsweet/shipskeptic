@@ -1,4 +1,4 @@
-export const VERSION = "0.4.1";
+export const VERSION = "0.4.2";
 export const MAX_TEXT_BYTES = 262_144;
 
 const README_NAMES = new Set(["readme.md", "readme.rst", "readme.txt", "readme"]);
@@ -61,7 +61,7 @@ const SECRET_PATTERNS = [
   },
   {
     pattern:
-      /\b((?:https?|ssh|git|ftp):\/\/[^/\s"']*:[^/\s"']+)(?=@)/gi,
+      /\b([a-z][a-z0-9+.-]*:\/\/)[^/\s@"']+(?=@)/gi,
     replacement: "$1[REDACTED]",
   },
   {
