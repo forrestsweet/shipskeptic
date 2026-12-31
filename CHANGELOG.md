@@ -2,6 +2,30 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.4.10 - 2026-12-31
+
+- Expanded credential-name coverage for signing, encryption, secret, PGP, and
+  MySQL password variables while preserving the unrelated `--author` option.
+- Redacted attached `curl` sensitive headers, separate or equals-form npm
+  `_authToken` settings, and credentials inside nested command substitutions.
+- Replaced command-prefix regex parsing with quoted shell-word handling so
+  wrapper options such as `sudo -u root` are not mistaken for credentials and
+  ambiguous shell syntax fails closed.
+- Kept file-descriptor redirections inside their connected command pipeline and
+  stopped treating `2>&1` as a command separator.
+- Anchored directory collection against directory swaps, recursively skipped
+  dependency and cache directories, and rejected test support files, fixtures,
+  and non-code test artifacts.
+- Shared badge and status URL exclusions across demo URLs, Markdown images,
+  and HTML images, including Travis, CircleCI, Codecov, Coveralls, and AppVeyor.
+- Reset TOML metadata at `[[array-table]]` boundaries and added deterministic
+  parsing for reStructuredText headings, code blocks, literal blocks, first
+  paragraphs, and quickstart sections.
+- Restricted release evidence to documentation-style changelog or releases
+  files and failed closed with exit code 2 when a platform cannot provide
+  root-anchored no-follow reads.
+- Expanded verification to 95 Python tests and 61 dependency-free Node tests.
+
 ## 0.4.9 - 2026-12-31
 
 - Hardened Python and browser credential redaction for prefixed environment
