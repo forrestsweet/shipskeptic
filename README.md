@@ -61,8 +61,8 @@ python3 -m unittest discover -s tests -v
 node --test tests/site.test.mjs
 ```
 
-The 39-test Python suite covers the local scanner, CLI, GitHub Action,
-redaction, and fixtures. The 30-test Node suite covers the browser audit
+The 40-test Python suite covers the local scanner, CLI, GitHub Action,
+redaction, and fixtures. The 31-test Node suite covers the browser audit
 engine and GitHub API client with mocked responses; it needs Node.js 20 or
 newer and no packages.
 
