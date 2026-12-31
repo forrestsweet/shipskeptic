@@ -5,13 +5,16 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+  VERSION,
   auditRepository,
+  fencedBlocks,
   firstRunnableCommand,
   frontmatter,
   licenseKind,
   markdownHeadings,
   parseRepositoryTarget,
   prioritizedFixes,
+  rstHeadings,
   sanitizeEvidence,
   toMarkdown,
 } from "../site/audit.js";
@@ -751,6 +754,261 @@ test("demo URL detection rejects badges, status links, and partial demo terms", 
   }
 });
 
+test("Markdown fences match markers and lengths and preserve info languages", () => {
+  const markdown =
+    "# Top\n" +
+    "~~~~ bash extra\n" +
+    "# hidden\n" +
+    "~~~\n" +
+    "# still hidden\n" +
+    "~~~~~\n" +
+    "# Bottom\n" +
+    "```js\n" +
+    "# hidden code\n" +
+    "```\n";
+
+  assert.equal(VERSION, "0.4.13");
+  assert.deepEqual(markdownHeadings(markdown), ["Top", "Bottom"]);
+  assert.deepEqual(fencedBlocks(markdown), [
+    ["bash", "# hidden\n~~~\n# still hidden"],
+    ["js", "# hidden code"],
+  ]);
+  assert.deepEqual(fencedBlocks("```bash\npython3 demo.py\n"), []);
+});
+
+test("reStructuredText READMEs expose headings, quickstart, and real visuals", () => {
+  const overview =
+    "This project explains a concrete result for a first-time visitor. ".repeat(
+      6,
+    );
+  const rst =
+    "Demo\n====\n\n" +
+    overview +
+    "\n\nUsage\n-----\n\nRead this section after the first run.\n\n" +
+    "Quickstart\n----------\n\n" +
+    ".. code-block:: bash\n\n" +
+    "   API_TOKEN=example\n" +
+    "   python3 demo.py --check\n\n" +
+    ".. image:: https://example.com/demo.png\n" +
+    "   :alt: Product screenshot\n";
+  const report = auditRepository({
+    files: ["README.rest"],
+    contents: { "README.rest": rst },
+  });
+  const signal = (id) =>
+    report.signals.find((candidate) => candidate.id === id);
+
+  assert.deepEqual(rstHeadings(rst), ["Demo", "Usage", "Quickstart"]);
+  assert.equal(signal("readme_overview").status, "pass");
+  assert.equal(signal("readme_structure").status, "pass");
+  assert.equal(signal("quickstart").status, "pass");
+  assert.equal(signal("runnable_command").status, "pass");
+  assert.match(signal("runnable_command").evidence, /python3 demo\.py/);
+  assert.equal(signal("visible_proof").status, "pass");
+
+  const hiddenImage = auditRepository({
+    files: ["README.rst"],
+    contents: {
+      "README.rst":
+        "Demo\n====\n\n" +
+        overview +
+        "\n\n.. code-block:: text\n\n" +
+        "   .. image:: https://cdn.example.com/output.png\n",
+    },
+  });
+  assert.equal(
+    hiddenImage.signals.find((entry) => entry.id === "visible_proof").status,
+    "fail",
+  );
+});
+
+test("HTML alt text, badge hosts, status APIs, and repository hosts are excluded", () => {
+  const overview =
+    "A sufficiently long overview explains this repository and its intended visitor outcome.\n\n";
+  for (const rejected of [
+    '<img alt="Build badge" src="https://cdn.example.com/output.png">',
+    "<https://badge.fury.io/js/demo.svg>",
+    "<https://dev.azure.com/acme/project/_apis/build/status/1?branchName=main>",
+    "<https://github.com/acme/demo>",
+    "<https://gitlab.com/acme/demo>",
+    "<https://bitbucket.org/acme/demo>",
+  ]) {
+    const report = auditRepository({
+      files: ["README.md"],
+      contents: { "README.md": `# Demo\n\n${overview}${rejected}\n` },
+    });
+    assert.equal(
+      report.signals.find((signal) => signal.id === "visible_proof").status,
+      "fail",
+      rejected,
+    );
+  }
+
+  const accepted = auditRepository({
+    files: ["README.md"],
+    contents: {
+      "README.md":
+        "# Demo\n\n" +
+        overview +
+        '<img alt="Product screenshot" src="https://cdn.example.com/output.png">\n',
+    },
+  });
+  assert.equal(
+    accepted.signals.find((signal) => signal.id === "visible_proof").status,
+    "pass",
+  );
+});
+
+test("license and contributing discovery rejects lookalike source paths", () => {
+  const mit =
+    "MIT License\n\nPermission is hereby granted, free of charge, to any person obtaining a copy.";
+
+  for (const path of ["license_check.py", "license.js"]) {
+    const report = auditRepository({
+      files: [path],
+      contents: { [path]: mit },
+    });
+    assert.equal(
+      report.signals.find((signal) => signal.id === "license").status,
+      "fail",
+      path,
+    );
+  }
+
+  const copying = auditRepository({
+    files: ["COPYING"],
+    contents: { COPYING: mit },
+  });
+  assert.equal(
+    copying.signals.find((signal) => signal.id === "license").status,
+    "pass",
+  );
+
+  for (const path of [
+    "CONTRIBUTING.md",
+    ".github/CONTRIBUTING.md",
+    "docs/CONTRIBUTING.md",
+  ]) {
+    const report = auditRepository({
+      files: [path],
+      contents: { "README.md": "# Demo\n", [path]: "Contribute safely.\n" },
+    });
+    assert.equal(
+      report.signals.find((signal) => signal.id === "contribution").status,
+      "pass",
+      path,
+    );
+  }
+
+  const ignored = auditRepository({
+    files: ["guides/CONTRIBUTING.md"],
+    contents: { "README.md": "# Demo\n" },
+  });
+  assert.equal(
+    ignored.signals.find((signal) => signal.id === "contribution").status,
+    "fail",
+  );
+});
+
+test("test evidence excludes fixtures and support files and checks code content", () => {
+  const assess = (files, contents) =>
+    auditRepository({ files, contents }).signals.find(
+      (signal) => signal.id === "verification",
+    );
+
+  assert.equal(
+    assess(["tests/helpers.py"], { "tests/helpers.py": "value = 1\n" }).status,
+    "fail",
+  );
+  assert.equal(
+    assess(["tests/helpers.py"], {
+      "tests/helpers.py": "def test_value():\n    assert 1 == 1\n",
+    }).status,
+    "pass",
+  );
+  assert.equal(
+    assess(["tests/fixtures/helpers.py"], {
+      "tests/fixtures/helpers.py": "def test_value():\n    assert 1 == 1\n",
+    }).status,
+    "fail",
+  );
+  assert.equal(
+    assess(["tests/__init__.py", "tests/conftest.py"], {
+      "tests/__init__.py": "assert True\n",
+      "tests/conftest.py": "def test_setup(): pass\n",
+    }).status,
+    "fail",
+  );
+  assert.equal(
+    assess(["src/test/java/com/acme/ExampleTest.java"], {
+      "src/test/java/com/acme/ExampleTest.java":
+        "@Test\nvoid works() {}\n",
+    }).status,
+    "pass",
+  );
+  assert.equal(
+    assess(["src/test/java/com/acme/Example.java"], {
+      "src/test/java/com/acme/Example.java":
+        "public class Example {}\n",
+    }).status,
+    "fail",
+  );
+});
+
+test("TOML scanners track multiline values and reset at array tables", () => {
+  const assess = (text) =>
+    auditRepository({
+      files: ["pyproject.toml"],
+      contents: { "pyproject.toml": text },
+    }).signals.find((signal) => signal.id === "metadata");
+
+  assert.equal(
+    assess(
+      '[project]\nnotes = """\n[tool.poetry]\nname = "fake"\n' +
+        'description = "fake"\n"""\n',
+    ).status,
+    "warn",
+  );
+  assert.equal(
+    assess(
+      '[project]\nname = "sample"\ndescription = ""\n' +
+        '[[project.vendors]]\ndescription = "fake"\n',
+    ).status,
+    "warn",
+  );
+  assert.equal(
+    assess(
+      '[tool.poetry]\nname = "sample"\ndescription = """first line\n' +
+        'second line"""\n',
+    ).status,
+    "pass",
+  );
+});
+
+test("quickstart skips leading environment assignments", () => {
+  assert.equal(
+    firstRunnableCommand(["API_TOKEN=fixture\npython3 demo.py --check"]),
+    "python3 demo.py --check",
+  );
+  assert.equal(firstRunnableCommand(["API_TOKEN=fixture"]), null);
+
+  const report = auditRepository({
+    files: ["README.md"],
+    contents: {
+      "README.md":
+        "# Demo\n\n" +
+        "This sufficiently long overview explains the repository and its visitor outcome.\n\n" +
+        "## Quickstart\n\n```bash\n" +
+        "API_TOKEN=fixture\n" +
+        "python3 demo.py --check\n```\n",
+    },
+  });
+  assert.equal(
+    report.signals.find((signal) => signal.id === "quickstart").status,
+    "pass",
+  );
+});
+
 test("unclosed Markdown image markers do not become proof", () => {
   const report = auditRepository({
     files: ["README.md"],
@@ -1374,6 +1632,43 @@ test("content selection reads relevant files and caps workflow reads", () => {
   assert.equal(selected.omittedWorkflowCount, 0);
 });
 
+test("content selection accepts README aliases and caps inspected test files", () => {
+  for (const readme of ["README.markdown", "README.rest"]) {
+    const selected = selectContentPaths([readme]);
+    assert.ok(selected.paths.includes(readme), readme);
+  }
+
+  const candidates = Array.from(
+    { length: 27 },
+    (_, index) => `tests/test_${String(index).padStart(2, "0")}.py`,
+  );
+  const selected = selectContentPaths([
+    "README.rest",
+    "LICENCE.txt",
+    "license_check.py",
+    "LICENSE-THIRD-PARTY.txt",
+    "tests/__init__.py",
+    "tests/conftest.py",
+    "tests/fixtures/test_fixture.py",
+    ...candidates,
+  ]);
+
+  assert.ok(selected.paths.includes("README.rest"));
+  assert.ok(selected.paths.includes("LICENCE.txt"));
+  assert.ok(!selected.paths.includes("license_check.py"));
+  assert.ok(!selected.paths.includes("LICENSE-THIRD-PARTY.txt"));
+  assert.ok(!selected.paths.includes("tests/__init__.py"));
+  assert.ok(!selected.paths.includes("tests/conftest.py"));
+  assert.ok(!selected.paths.includes("tests/fixtures/test_fixture.py"));
+  assert.equal(
+    selected.paths.filter((path) => path.startsWith("tests/test_")).length,
+    24,
+  );
+  assert.ok(selected.paths.includes(candidates[23]));
+  assert.ok(!selected.paths.includes(candidates[24]));
+  assert.equal(selected.omittedTestCount, 3);
+});
+
 test("GitHub 404 and anonymous rate-limit responses become useful errors", async () => {
   const notFound = async () =>
     jsonResponse({ message: "Not Found" }, { status: 404 });
@@ -1513,6 +1808,48 @@ test("public repository loading returns file text without executing it", async (
   );
 });
 
+test("public repository loading warns when extra test files are skipped", async () => {
+  const testPaths = Array.from(
+    { length: 26 },
+    (_, index) => `tests/test_${String(index).padStart(2, "0")}.py`,
+  );
+  const rawRequests = [];
+  const fetchImpl = async (url) => {
+    const href = String(url);
+    if (href === "https://api.github.com/repos/owner/demo") {
+      return jsonResponse({ default_branch: "main", private: false });
+    }
+    if (href.includes("/git/trees/main?recursive=1")) {
+      return jsonResponse({
+        sha: "tree-sha",
+        truncated: false,
+        tree: testPaths.map((path) => ({
+          path,
+          type: "blob",
+          mode: "100644",
+        })),
+      });
+    }
+    if (href.startsWith("https://raw.githubusercontent.com/owner/demo/main/")) {
+      rawRequests.push(href);
+      return new Response("assert True\n", { status: 200 });
+    }
+    throw new Error(`Unexpected URL: ${href}`);
+  };
+
+  const result = await loadPublicRepository({
+    owner: "owner",
+    repo: "demo",
+    fetchImpl,
+    onStage: () => {},
+  });
+
+  assert.equal(rawRequests.length, 24);
+  assert.deepEqual(result.warnings, [
+    "Only the first 24 test files were read; 2 more were not inspected.",
+  ]);
+});
+
 test("the public site exposes canonical, social, and crawler metadata", () => {
   const site = path.join(ROOT, "site");
   const html = readFileSync(path.join(site, "index.html"), "utf8");
@@ -1549,7 +1886,7 @@ test("the public site exposes canonical, social, and crawler metadata", () => {
   assert.equal(application["@type"], "SoftwareApplication");
   assert.equal(application.url, canonical);
   assert.equal(application.image, socialImage);
-  assert.equal(application.softwareVersion, "0.4.12");
+  assert.equal(application.softwareVersion, "0.4.13");
   assert.match(robots, /^User-agent: \*$/m);
   assert.match(robots, /^Allow: \/$/m);
   assert.ok(robots.includes(`Sitemap: ${canonical}sitemap.xml`));

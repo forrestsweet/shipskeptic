@@ -2,6 +2,25 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.4.13 - 2026-12-31
+
+- Expanded local and browser shell parsing with bounded nesting, quoted and
+  ANSI-C argument handling, wrapper traversal, continuation and redirection
+  support, and additional curl, wget, cookie, and nested pipeline redaction.
+- Added shared Markdown fence parsing for tilde fences, matching fence lengths
+  and characters, and info-line languages, plus README `.markdown` and `.rest`
+  name support in both scanners and browser content selection.
+- Parsed reStructuredText headings, code blocks, literal blocks, first
+  paragraphs, quickstart sections, and image directives in the browser audit.
+- Tightened license, contributing, support, test-file, and metadata boundaries,
+  including TOML multiline strings, array tables, leading quickstart
+  assignments, and non-code fixture exclusion.
+- Excluded HTML badge markers, additional badge hosts, Azure Pipelines status
+  APIs, and repository hosts from live-demo evidence.
+- Bounded browser test-file reads to 24 candidates, reported omitted test
+  files, and expanded verification to 114 Python tests and 81 dependency-free
+  Node tests.
+
 ## 0.4.12 - 2026-12-31
 
 - Reported the count and first path of ignored nested manifests when a

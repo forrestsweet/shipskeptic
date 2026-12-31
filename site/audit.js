@@ -1,7 +1,14 @@
-export const VERSION = "0.4.12";
+export const VERSION = "0.4.13";
 export const MAX_TEXT_BYTES = 262_144;
 
-const README_NAMES = new Set(["readme.md", "readme.rst", "readme.txt", "readme"]);
+const README_NAMES = new Set([
+  "readme.md",
+  "readme.markdown",
+  "readme.rst",
+  "readme.rest",
+  "readme.txt",
+  "readme",
+]);
 const NESTED_MANIFEST_NAMES = new Set([
   "skill.md",
   "package.json",
@@ -35,6 +42,8 @@ const BLOCK_SCALAR =
   /^[|>](?:[+-]?[1-9]?|[1-9]?[+-]?)[^\S\r\n]*(?:#.*)?$/;
 const TEST_COMMAND =
   /\b(?:pytest|python3?\s+-m\s+unittest|npm\s+test|pnpm\s+test|yarn\s+test|cargo\s+test|go\s+test|dotnet\s+test|mvn\s+test|gradle\s+test|make\s+test|just\s+test)\b/i;
+const TEST_CONTENT =
+  /(?:^|[\s;])(?:import|from)[ \t]+(?:pytest|unittest)\b|(?:^|\s)(?:async[ \t]+)?def[ \t]+test[_A-Za-z0-9]*[ \t]*\(|(?:^|\s)class[ \t]+(?:Test|\w*Tests?)\b|@(?:Test|ParameterizedTest)\b|#\[test\]|\b(?:describe|it|test)[ \t]*\(|\b(?:assert[A-Za-z_]*|expect)[ \t]*\(|\bassert\b/i;
 const CONTROL_CHARACTERS =
   /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 const SECRET_NAMES =
@@ -379,15 +388,44 @@ function parseAtxHeading(line) {
   return title ? [level, title] : null;
 }
 
+function markdownFenceOpen(line) {
+  const match = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)$/.exec(line);
+  if (!match) {
+    return null;
+  }
+  const marker = match[1];
+  const info = match[2].trim();
+  if (marker[0] === "`" && info.includes("`")) {
+    return null;
+  }
+  return [marker[0], marker.length, info ? info.split(/\s+/)[0].toLowerCase() : ""];
+}
+
+function markdownFenceCloses(line, character, minimumLength) {
+  const match = /^ {0,3}(`+|~+)[ \t]*$/.exec(line);
+  return Boolean(
+    match &&
+      match[1][0] === character &&
+      match[1].length >= minimumLength,
+  );
+}
+
 export function markdownHeadings(text) {
   const headings = [];
-  let inFence = false;
-  for (const line of String(text ?? "").split(/\r?\n/)) {
-    if (line.trim().startsWith("```")) {
-      inFence = !inFence;
+  let fence = null;
+  for (const line of String(text ?? "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n")
+    .split("\n")) {
+    if (fence !== null) {
+      if (markdownFenceCloses(line, fence[0], fence[1])) {
+        fence = null;
+      }
       continue;
     }
-    if (inFence) {
+    const opening = markdownFenceOpen(line);
+    if (opening !== null) {
+      fence = [opening[0], opening[1]];
       continue;
     }
     const parsed = parseAtxHeading(line);
@@ -400,13 +438,338 @@ export function markdownHeadings(text) {
 
 export function fencedBlocks(text) {
   const blocks = [];
-  const pattern = /```([^\n`]*)\n([\s\S]*?)```/g;
-  for (const match of String(text ?? "").matchAll(pattern)) {
-    const header = match[1].trim();
-    const lang = header ? header.split(/\s+/)[0].toLowerCase() : "";
-    blocks.push([lang, match[2]]);
+  let fence = null;
+  let body = [];
+  for (const line of String(text ?? "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n")
+    .split("\n")) {
+    if (fence === null) {
+      const opening = markdownFenceOpen(line);
+      if (opening !== null) {
+        fence = opening;
+        body = [];
+      }
+      continue;
+    }
+    if (markdownFenceCloses(line, fence[0], fence[1])) {
+      blocks.push([fence[2], body.join("\n")]);
+      fence = null;
+      body = [];
+    } else {
+      body.push(line);
+    }
   }
   return blocks;
+}
+
+const RST_ADORNMENT = /^([ \t]*)([=~\-^_*+#<>`:'"])\2{1,}[ \t]*$/;
+const RST_CODE_DIRECTIVE =
+  /^([ \t]*)\.\.[ \t]+(?:code-block|code)::[ \t]*([^\s]*)/i;
+
+function expandTabs(raw) {
+  let expanded = "";
+  let column = 0;
+  for (const character of String(raw ?? "")) {
+    if (character === "\t") {
+      const count = 8 - (column % 8);
+      expanded += " ".repeat(count);
+      column += count;
+    } else {
+      expanded += character;
+      column += 1;
+    }
+  }
+  return expanded;
+}
+
+function indentWidth(raw) {
+  const expanded = expandTabs(raw);
+  return expanded.length - expanded.replace(/^ +/, "").length;
+}
+
+function normalizedLines(text) {
+  return String(text ?? "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n")
+    .split("\n");
+}
+
+function rstCodeBlockRecords(text) {
+  const lines = normalizedLines(text);
+  const records = [];
+  let index = 0;
+  while (index < lines.length) {
+    const line = lines[index];
+    const directive = RST_CODE_DIRECTIVE.exec(line);
+    const literalMarker =
+      !line.trimStart().startsWith("..") && line.trimEnd().endsWith("::");
+    if (!directive && !literalMarker) {
+      index += 1;
+      continue;
+    }
+    const baseIndent = line.length - line.replace(/^ +/, "").length;
+    let cursor = index + 1;
+    while (
+      cursor < lines.length &&
+      /^[ \t]+:[A-Za-z0-9_-]+:/.test(lines[cursor])
+    ) {
+      cursor += 1;
+    }
+    while (cursor < lines.length && !lines[cursor].trim()) {
+      cursor += 1;
+    }
+    if (cursor >= lines.length || indentWidth(lines[cursor]) <= baseIndent) {
+      index += 1;
+      continue;
+    }
+    const contentStart = cursor;
+    let contentEnd = cursor;
+    while (contentEnd < lines.length) {
+      const candidate = lines[contentEnd];
+      if (candidate.trim() && indentWidth(candidate) <= baseIndent) {
+        break;
+      }
+      contentEnd += 1;
+    }
+    const contentLines = lines.slice(contentStart, contentEnd);
+    const nonempty = contentLines.filter((item) => item.trim());
+    if (!nonempty.length) {
+      index += 1;
+      continue;
+    }
+    const minimumIndent = Math.min(...nonempty.map(indentWidth));
+    const bodyLines = contentLines.map((item) =>
+      item.trim() ? expandTabs(item).slice(minimumIndent) : "",
+    );
+    while (bodyLines.length && !bodyLines[0]) {
+      bodyLines.shift();
+    }
+    while (bodyLines.length && !bodyLines[bodyLines.length - 1]) {
+      bodyLines.pop();
+    }
+    const language = directive ? directive[2].trim().toLowerCase() : "";
+    records.push([index, contentEnd, language, bodyLines.join("\n")]);
+    index = contentEnd;
+  }
+  return records;
+}
+
+function rstHeadingRecords(text) {
+  const lines = normalizedLines(text);
+  const codeLines = new Set();
+  for (const [start, end] of rstCodeBlockRecords(text)) {
+    for (let lineIndex = start; lineIndex < end; lineIndex += 1) {
+      codeLines.add(lineIndex);
+    }
+  }
+  const rawHeadings = [];
+  let index = 0;
+  while (index < lines.length) {
+    if (codeLines.has(index)) {
+      index += 1;
+      continue;
+    }
+    const line = lines[index];
+    const overline = RST_ADORNMENT.exec(line);
+    if (
+      overline &&
+      index + 2 < lines.length &&
+      !codeLines.has(index + 1) &&
+      !codeLines.has(index + 2)
+    ) {
+      const title = lines[index + 1];
+      const underline = RST_ADORNMENT.exec(lines[index + 2]);
+      if (
+        title.trim() &&
+        underline &&
+        underline[1] === overline[1] &&
+        underline[2] === overline[2] &&
+        lines[index + 2].trim().length >= title.trim().length
+      ) {
+        rawHeadings.push([
+          index,
+          index + 1,
+          index + 3,
+          title.trim(),
+          [overline[2], true],
+        ]);
+        index += 3;
+        continue;
+      }
+    }
+    if (line.trim() && index + 1 < lines.length) {
+      const underline = RST_ADORNMENT.exec(lines[index + 1]);
+      if (
+        underline &&
+        !RST_ADORNMENT.exec(line) &&
+        !line.trimStart().startsWith("..") &&
+        !codeLines.has(index + 1) &&
+        lines[index + 1].trim().length >= line.trim().length
+      ) {
+        rawHeadings.push([
+          index,
+          index,
+          index + 2,
+          line.trim(),
+          [underline[2], false],
+        ]);
+        index += 2;
+        continue;
+      }
+    }
+    index += 1;
+  }
+
+  const styleLevels = new Map();
+  const leveled = [];
+  for (const [start, titleLine, headingEnd, title, style] of rawHeadings) {
+    const styleKey = `${style[0]}:${style[1]}`;
+    if (!styleLevels.has(styleKey)) {
+      styleLevels.set(styleKey, styleLevels.size + 1);
+    }
+    leveled.push([start, titleLine, headingEnd, styleLevels.get(styleKey), title]);
+  }
+  const records = [];
+  for (let headingIndex = 0; headingIndex < leveled.length; headingIndex += 1) {
+    const record = leveled[headingIndex];
+    let sectionEnd = lines.length;
+    let laterIndex = headingIndex + 1;
+    while (laterIndex < leveled.length) {
+      const later = leveled[laterIndex];
+      if (later[3] <= record[3]) {
+        sectionEnd = later[0];
+        break;
+      }
+      laterIndex += 1;
+    }
+    records.push([
+      record[0],
+      record[2],
+      sectionEnd,
+      record[3],
+      record[4],
+    ]);
+  }
+  return records;
+}
+
+export function rstHeadings(text) {
+  return rstHeadingRecords(text).map((record) => record[4]);
+}
+
+function rstCodeBlocks(text) {
+  return rstCodeBlockRecords(text).map((record) => [record[2], record[3]]);
+}
+
+function firstParagraphRst(text) {
+  const lines = normalizedLines(text);
+  const headingLines = new Set();
+  for (const heading of rstHeadingRecords(text)) {
+    for (let index = heading[0]; index < heading[1]; index += 1) {
+      headingLines.add(index);
+    }
+  }
+  const codeLines = new Set();
+  for (const [start, end] of rstCodeBlockRecords(text)) {
+    for (let index = start; index < end; index += 1) {
+      codeLines.add(index);
+    }
+  }
+  const paragraph = [];
+  let index = 0;
+  while (index < lines.length) {
+    const line = lines[index];
+    const stripped = line.trim();
+    if (
+      !stripped ||
+      headingLines.has(index) ||
+      codeLines.has(index) ||
+      RST_ADORNMENT.test(line)
+    ) {
+      if (paragraph.length) {
+        break;
+      }
+      index += 1;
+      continue;
+    }
+    const indentation = line.length - line.replace(/^[ \t]+/, "").length;
+    if (
+      /^(?:\.\. |:|[*+-] )/.test(stripped) ||
+      /^[0-9]+[.)] /.test(stripped)
+    ) {
+      if (paragraph.length) {
+        break;
+      }
+      index += 1;
+      while (index < lines.length) {
+        const candidate = lines[index];
+        if (!candidate.trim()) {
+          index += 1;
+          continue;
+        }
+        const candidateIndent =
+          candidate.length - candidate.replace(/^[ \t]+/, "").length;
+        if (candidateIndent <= indentation) {
+          break;
+        }
+        index += 1;
+      }
+      continue;
+    }
+    paragraph.push(stripped);
+    index += 1;
+  }
+  return paragraph.join(" ");
+}
+
+function rstQuickstartSections(text) {
+  const headingRecords = rstHeadingRecords(text);
+  const codeRecords = rstCodeBlockRecords(text);
+  const selected = [];
+  for (const [start, headingEnd, sectionEnd, , title] of headingRecords) {
+    if (!/quick\s*start|getting started|install|setup|first run/i.test(title)) {
+      continue;
+    }
+    if (
+      selected.some(
+        ([previousStart, previousEnd]) =>
+          previousStart < start && sectionEnd <= previousEnd,
+      )
+    ) {
+      continue;
+    }
+    selected.push([start, sectionEnd, headingEnd, title]);
+  }
+  return selected.map(([, sectionEnd, headingEnd, title]) => [
+    title,
+    codeRecords
+      .filter(
+        ([codeStart, , language]) =>
+          headingEnd <= codeStart &&
+          codeStart < sectionEnd &&
+          SHELL_LANGS.has(language),
+      )
+      .map((record) => record[3]),
+  ]);
+}
+
+function readmeFormat(path, text) {
+  const name = path ? lname(path) : "";
+  if (name.endsWith(".rst") || name.endsWith(".rest")) {
+    return "rst";
+  }
+  if (name.endsWith(".md") || name.endsWith(".markdown")) {
+    return "markdown";
+  }
+  if (
+    /(?:^|\n)[^\n]+\n[=~\-^_*+#<>`:'"]{3,}[ \t]*(?:\n|$)/.test(
+      String(text ?? ""),
+    )
+  ) {
+    return "rst";
+  }
+  return "markdown";
 }
 
 export function firstParagraph(text) {
@@ -1030,6 +1393,27 @@ function shellWordRecords(segment) {
 
 function isShellAssignment(word) {
   return /^[A-Za-z_][A-Za-z0-9_]*=/.test(word);
+}
+
+function commandWithoutLeadingAssignments(line) {
+  const records = shellWordRecords(line);
+  if (records === null) {
+    return null;
+  }
+  let assignmentCount = 0;
+  while (
+    assignmentCount < records.length &&
+    isShellAssignment(records[assignmentCount].decoded)
+  ) {
+    assignmentCount += 1;
+  }
+  if (assignmentCount === records.length) {
+    return null;
+  }
+  if (!assignmentCount) {
+    return line;
+  }
+  return line.slice(records[assignmentCount].start);
 }
 
 function skipWrapperOptions(words, index, argumentOptions, flagOptions) {
@@ -1888,7 +2272,29 @@ function isProjectLicenseFile(path) {
     return false;
   }
   const name = lname(clean);
-  if (!/^(?:license|licence|copying)/i.test(name)) {
+  const prefixMatch = /^(license|licence|copying)/i.exec(name);
+  if (!prefixMatch) {
+    return false;
+  }
+  const suffix = name.slice(prefixMatch[1].length);
+  if (suffix && !/^[-_.]/.test(suffix)) {
+    return false;
+  }
+  const extensionPivot = name.lastIndexOf(".");
+  const extension = extensionPivot >= 0 ? name.slice(extensionPivot) : "";
+  if (
+    !new Set([
+      "",
+      ".md",
+      ".markdown",
+      ".rst",
+      ".txt",
+      ".adoc",
+      ".asciidoc",
+      ".org",
+      ".lesser",
+    ]).has(extension)
+  ) {
     return false;
   }
   return !/(?:^|[._-])third[._-]?party(?:[._-]|$)/i.test(name);
@@ -1897,7 +2303,7 @@ function isProjectLicenseFile(path) {
 function isSupportPolicyPath(path) {
   const parts = cleanPath(path).toLowerCase().split("/");
   const name = parts[parts.length - 1] ?? "";
-  if (!/^(?:security|support)/i.test(name)) {
+  if (!/^(?:security|support)(?:$|[-._])/i.test(name)) {
     return false;
   }
   if (
@@ -1920,13 +2326,26 @@ function isSupportPolicyPath(path) {
   ]).has(parts[0]);
 }
 
-function isTestFile(path) {
+function isContributingFile(path) {
+  const parts = cleanPath(path).toLowerCase().split("/");
+  if (!parts.length || !parts[parts.length - 1].startsWith("contributing")) {
+    return false;
+  }
+  return (
+    parts.length === 1 ||
+    (parts.length === 2 && new Set([".github", "docs"]).has(parts[0]))
+  );
+}
+
+function isTestFile(path, content = undefined) {
   const parts = cleanPath(path).toLowerCase().split("/");
   const directories = new Set([
     "fixture",
     "fixtures",
     "__fixtures__",
     "testdata",
+    "testfixture",
+    "testfixtures",
     "__snapshots__",
   ]);
   if (
@@ -1936,6 +2355,18 @@ function isTestFile(path) {
     return false;
   }
   const name = parts[parts.length - 1] ?? "";
+  if (name === "__init__.py" || name === "conftest.py") {
+    return false;
+  }
+  if (
+    name.startsWith("test_") ||
+    /_test\.[^.]+$/.test(name) ||
+    /\.(?:test|spec)\.[^.]+$/.test(name) ||
+    /_spec\.rb$/.test(name) ||
+    name.endsWith(".bats")
+  ) {
+    return true;
+  }
   if (
     !/\.(?:bats|c|cc|cpp|cs|go|java|js|jsx|kt|kts|mjs|php|ps1|py|rb|rs|sh|swift|ts|tsx)$/i.test(
       name,
@@ -1950,14 +2381,49 @@ function isTestFile(path) {
     "spec",
     "specs",
   ]);
-  if (parts.length > 1 && testDirectories.has(parts[parts.length - 2])) {
+  const inTestDirectory =
+    parts.length > 1 && testDirectories.has(parts[parts.length - 2]);
+  let languageTestRoot = false;
+  for (let index = 0; index < Math.max(0, parts.length - 2); index += 1) {
+    if (
+      `${parts[index]}/${parts[index + 1]}/${parts[index + 2]}` ===
+        "src/test/java" ||
+      `${parts[index]}/${parts[index + 1]}/${parts[index + 2]}` ===
+        "src/test/kotlin"
+    ) {
+      languageTestRoot = true;
+      break;
+    }
+  }
+  if (!inTestDirectory && !languageTestRoot) {
+    return false;
+  }
+  if (content === undefined) {
     return true;
   }
-  return (
-    name.startsWith("test_") ||
-    /_test\.(?:go|py|rb|rs|swift)$/.test(name) ||
-    /\.(?:test|spec)\.[^.]+$/.test(name)
-  );
+  return Boolean(String(content).trim() && TEST_CONTENT.test(String(content)));
+}
+
+function isReleaseEvidenceFile(path) {
+  const name = lname(path);
+  if (
+    !name.startsWith("changelog") &&
+    !name.startsWith("releases")
+  ) {
+    return false;
+  }
+  const extensionPivot = name.lastIndexOf(".");
+  const extension = extensionPivot >= 0 ? name.slice(extensionPivot) : "";
+  return new Set([
+    "",
+    ".adoc",
+    ".asciidoc",
+    ".md",
+    ".markdown",
+    ".org",
+    ".rst",
+    ".txt",
+  ]).has(extension);
 }
 
 function isWorkflowPath(path) {
@@ -1971,10 +2437,8 @@ function isWorkflowPath(path) {
 
 function quickstartSections(text) {
   const sections = [];
-  const fenceOpen = /^[ \t]{0,3}```([^\n`]*)$/;
-  const fenceClose = /^[ \t]{0,3}```[ \t]*$/;
   let active = null;
-  let inFence = false;
+  let fence = null;
   let fenceLanguage = "";
   let fenceLines = [];
 
@@ -1989,12 +2453,12 @@ function quickstartSections(text) {
     .replace(/\r\n/g, "\n")
     .replace(/\r/g, "\n")
     .split("\n")) {
-    if (inFence) {
-      if (fenceClose.test(line)) {
+    if (fence !== null) {
+      if (markdownFenceCloses(line, fence[0], fence[1])) {
         if (active !== null && SHELL_LANGS.has(fenceLanguage)) {
           active.blocks.push(fenceLines.join("\n"));
         }
-        inFence = false;
+        fence = null;
         fenceLanguage = "";
         fenceLines = [];
       } else {
@@ -2018,11 +2482,10 @@ function quickstartSections(text) {
       continue;
     }
 
-    const opening = fenceOpen.exec(line);
-    if (opening) {
-      const info = opening[1].trim().toLowerCase();
-      fenceLanguage = info ? info.split(/\s+/)[0] : "";
-      inFence = true;
+    const opening = markdownFenceOpen(line);
+    if (opening !== null) {
+      fence = [opening[0], opening[1]];
+      fenceLanguage = opening[2];
       fenceLines = [];
     }
   }
@@ -2031,33 +2494,90 @@ function quickstartSections(text) {
   return sections;
 }
 
+const MEDIA_HOSTS = [
+  "youtube.com",
+  "youtu.be",
+  "vimeo.com",
+  "loom.com",
+  "asciinema.org",
+];
+const HOSTING_HOSTS = ["pages.dev", "vercel.app", "streamlit.app"];
+const BADGE_HOSTS = [
+  "shields.io",
+  "badgen.net",
+  "badge.fury.io",
+  "codecov.io",
+  "coveralls.io",
+  "travis-ci.org",
+  "travis-ci.com",
+  "circleci.com",
+  "appveyor.com",
+  "codeclimate.com",
+  "sonarcloud.io",
+  "securityscorecards.dev",
+];
+const URL_TOKEN_SEPARATOR = /[-_.]/;
+
+function hostMatches(host, suffix) {
+  return host === suffix || host.endsWith(`.${suffix}`);
+}
+
+function urlTokens(value) {
+  return String(value)
+    .toLowerCase()
+    .split(URL_TOKEN_SEPARATOR)
+    .filter(Boolean);
+}
+
+function isBadgeOrStatusUrl(url, marker = "") {
+  const loweredMarker = String(marker).toLowerCase();
+  if (
+    [
+      "badge",
+      "shield",
+      "build status",
+      "build-status",
+      "pipeline status",
+      "pipeline-status",
+      "ci status",
+      "ci-status",
+      "coverage",
+    ].some((word) => loweredMarker.includes(word))
+  ) {
+    return true;
+  }
+  let parsed;
+  try {
+    parsed = new URL(String(url).trim());
+  } catch {
+    return false;
+  }
+  const host = parsed.hostname.replace(/\.+$/, "").toLowerCase();
+  if (host && BADGE_HOSTS.some((suffix) => hostMatches(host, suffix))) {
+    return true;
+  }
+  if (/_apis\/build\/status(?:\/|$)/i.test(parsed.pathname)) {
+    return true;
+  }
+  return parsed.pathname
+    .split("/")
+    .filter(Boolean)
+    .some((segment) => {
+      const lowered = segment.toLowerCase();
+      return (
+        ["badge", "badges", "badge.svg", "build-status", "coverage"].includes(
+          lowered,
+        ) ||
+        (lowered.endsWith(".svg") &&
+          urlTokens(lowered).some((token) =>
+            ["badge", "badges", "coverage"].includes(token),
+          ))
+      );
+    });
+}
+
 function hasDemoUrl(text) {
   const urls = String(text ?? "").match(/https?:\/\/[^\s<>"'`)\]]+/gi) ?? [];
-  const mediaHosts = [
-    "youtube.com",
-    "youtu.be",
-    "vimeo.com",
-    "loom.com",
-    "asciinema.org",
-  ];
-  const hostingHosts = ["pages.dev", "vercel.app", "streamlit.app"];
-  const badgeHosts = [
-    "shields.io",
-    "badgen.net",
-    "codecov.io",
-    "coveralls.io",
-    "travis-ci.org",
-    "travis-ci.com",
-    "circleci.com",
-  ];
-  const hostMatches = (host, suffix) =>
-    host === suffix || host.endsWith(`.${suffix}`);
-  const tokens = (value) =>
-    value
-      .toLowerCase()
-      .split(/[-_.]/)
-      .filter(Boolean);
-
   return urls.some((url) => {
     const raw = url.replace(/[.,;:!?]+$/, "");
     let parsed;
@@ -2070,55 +2590,115 @@ function hasDemoUrl(text) {
     if (!host) {
       return false;
     }
-    if (badgeHosts.some((suffix) => hostMatches(host, suffix))) {
+    if (isBadgeOrStatusUrl(raw)) {
+      return false;
+    }
+    if (
+      ["github.com", "gitlab.com", "bitbucket.org"].some((suffix) =>
+        hostMatches(host, suffix),
+      )
+    ) {
       return false;
     }
     const pathSegments = parsed.pathname
       .split("/")
       .filter(Boolean)
       .map((segment) => segment.toLowerCase());
-    const isBadgeAsset = pathSegments.some(
-      (segment) =>
-        ["badge", "badges", "badge.svg", "build-status", "coverage"].includes(
-          segment,
-        ) ||
-        (segment.endsWith(".svg") &&
-          tokens(segment).some((token) =>
-            ["badge", "badges", "coverage"].includes(token),
-          )),
-    );
-    if (isBadgeAsset) {
-      return false;
-    }
-    if (mediaHosts.some((suffix) => hostMatches(host, suffix))) {
+    if (MEDIA_HOSTS.some((suffix) => hostMatches(host, suffix))) {
       return true;
     }
-    if (hostingHosts.some((suffix) => hostMatches(host, suffix))) {
+    if (HOSTING_HOSTS.some((suffix) => hostMatches(host, suffix))) {
       return true;
     }
     if (
-      host
-        .split(".")
-        .some((label) =>
-          tokens(label).some(
-            (token) => token === "demo" || token === "playground",
-          ),
-        )
+      host.split(".").some((label) =>
+        urlTokens(label).some(
+          (token) => token === "demo" || token === "playground",
+        ),
+      )
     ) {
       return true;
     }
     return pathSegments.some((part) =>
-      tokens(part).some(
+      urlTokens(part).some(
         (token) => token === "demo" || token === "playground",
       ),
     );
   });
 }
 
+function rstVisualImages(text) {
+  const lines = normalizedLines(text);
+  const codeLines = new Set();
+  for (const [start, end] of rstCodeBlockRecords(text)) {
+    for (let index = start; index < end; index += 1) {
+      codeLines.add(index);
+    }
+  }
+  const directive =
+    /^([ \t]*)\.\.[ \t]+(?:image|figure)::[ \t]*(.*)$/i;
+  const images = [];
+  let index = 0;
+  while (index < lines.length) {
+    const match = directive.exec(lines[index]);
+    if (codeLines.has(index) || !match) {
+      index += 1;
+      continue;
+    }
+    const baseIndent = indentWidth(match[1]);
+    const block = [];
+    let cursor = index + 1;
+    while (cursor < lines.length) {
+      const candidate = lines[cursor];
+      if (candidate.trim() && indentWidth(candidate) <= baseIndent) {
+        break;
+      }
+      block.push(candidate);
+      cursor += 1;
+    }
+    let target = match[2].trim();
+    let optionStart = 0;
+    if (!target) {
+      while (optionStart < block.length) {
+        const candidate = block[optionStart].trim();
+        if (!candidate) {
+          optionStart += 1;
+          continue;
+        }
+        if (candidate.startsWith(":")) {
+          break;
+        }
+        const targetParts = [];
+        while (optionStart < block.length) {
+          const targetCandidate = block[optionStart].trim();
+          if (!targetCandidate || targetCandidate.startsWith(":")) {
+            break;
+          }
+          targetParts.push(targetCandidate);
+          optionStart += 1;
+        }
+        target = targetParts.join(" ");
+        break;
+      }
+    }
+    let alt = "";
+    for (const candidate of block.slice(optionStart)) {
+      const altMatch = /^[ \t]*:alt:[ \t]*(.*)$/i.exec(candidate);
+      if (altMatch) {
+        alt = altMatch[1].trim();
+        break;
+      }
+    }
+    if (target) {
+      images.push([target, alt]);
+    }
+    index = Math.max(cursor, index + 1);
+  }
+  return images;
+}
+
 function hasNonBadgeVisual(text, files) {
   const localFiles = new Set(files.map((path) => cleanPath(path).toLowerCase()));
-  const badgeWords = ["badge", "shield", "build-status", "coverage"];
-  const isBadge = (value) => badgeWords.some((word) => value.includes(word));
   const usable = (url) => {
     const trimmed = url.split("#")[0].split("?")[0];
     if (/^(?:https?:)?\/\//i.test(trimmed)) {
@@ -2136,8 +2716,8 @@ function hasNonBadgeVisual(text, files) {
     /!\[([^\[\]]*)\]\([ \t]*(?:<([^<>\r\n]+)>|([^\s()]+))(?:[ \t]+(?:"[^"\r\n]*"|'[^'\r\n]*'))?[ \t]*\)/g,
   )) {
     const url = match[2] ?? match[3];
-    const marker = `${match[1]} ${url}`.toLowerCase();
-    if (!isBadge(marker) && usable(url)) {
+    const marker = `${match[1]} ${url}`;
+    if (!isBadgeOrStatusUrl(url, marker) && usable(url)) {
       return true;
     }
   }
@@ -2149,7 +2729,17 @@ function hasNonBadgeVisual(text, files) {
       continue;
     }
     const url = sourceMatch[1] ?? sourceMatch[2] ?? sourceMatch[3];
-    if (!isBadge(url.toLowerCase()) && usable(url)) {
+    const altMatch =
+      /\balt[ \t]*=[ \t]*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(match[0]);
+    const alt = altMatch
+      ? altMatch.slice(1).find((group) => group !== undefined) ?? ""
+      : "";
+    if (!isBadgeOrStatusUrl(url, `${alt} ${url}`) && usable(url)) {
+      return true;
+    }
+  }
+  for (const [url, alt] of rstVisualImages(source)) {
+    if (!isBadgeOrStatusUrl(url, `${alt} ${url}`) && usable(url)) {
       return true;
     }
   }
@@ -2184,14 +2774,18 @@ function commandLine(body, requireKnownCommand) {
       continue;
     }
     line = line.replace(/^(?:\$\s+|>\s+)/, "");
+    const command = commandWithoutLeadingAssignments(line);
+    if (command === null) {
+      continue;
+    }
     if (requireKnownCommand) {
-      if (COMMAND_HINT.test(line)) {
+      if (COMMAND_HINT.test(command)) {
         return line;
       }
       continue;
     }
     const match =
-      /^([A-Za-z][A-Za-z0-9_.+-]*|\.{1,2}\/\S+)(?:\s+(.+))?$/.exec(line);
+      /^([A-Za-z][A-Za-z0-9_.+-]*|\.{1,2}\/\S+)(?:\s+(.+))?$/.exec(command);
     if (!match) {
       continue;
     }
@@ -2382,8 +2976,37 @@ function tomlHasNonemptyField(text, field, sections = null) {
   const escaped = field.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const pattern = new RegExp(`^[ \\t]*${escaped}[ \\t]*=[ \\t]*(.*)$`);
   const sectionPattern = /^[ \t]*\[([^\[\]]+)\][ \t]*(?:#.*)?$/;
+  const arraySectionPattern =
+    /^[ \t]*\[\[([^\[\]]+)\]\][ \t]*(?:#.*)?$/;
   let currentSection = "";
+  let multilineDelimiter = null;
   for (let index = 0; index < lines.length; index += 1) {
+    if (multilineDelimiter !== null) {
+      if (lines[index].includes(multilineDelimiter)) {
+        multilineDelimiter = null;
+      }
+      continue;
+    }
+
+    const assignment = /^[ \t]*[^=]+?[ \t]*=[ \t]*(.*)$/.exec(lines[index]);
+    if (assignment) {
+      const assignedValue = assignment[1];
+      if (
+        assignedValue.startsWith('"""') ||
+        assignedValue.startsWith("'''")
+      ) {
+        const delimiter = assignedValue.slice(0, 3);
+        if (!assignedValue.slice(3).includes(delimiter)) {
+          multilineDelimiter = delimiter;
+        }
+      }
+    }
+
+    const arraySection = arraySectionPattern.exec(lines[index]);
+    if (arraySection) {
+      currentSection = `[[${arraySection[1].trim().toLowerCase()}]]`;
+      continue;
+    }
     const section = sectionPattern.exec(lines[index]);
     if (section) {
       currentSection = section[1].trim().toLowerCase();
@@ -2423,6 +3046,7 @@ function tomlHasNonemptyField(text, field, sections = null) {
         }
         value = parts.join("\n");
       }
+      multilineDelimiter = null;
       if (value.trim()) {
         return true;
       }
@@ -2592,8 +3216,19 @@ export function auditRepository({ files, contents, target = "public repository" 
     (path) => !path.includes("/") && README_NAMES.has(lname(path)),
   );
   const readmeText = readText(index, readme);
-  const headings = markdownHeadings(readmeText);
-  const blocks = fencedBlocks(readmeText);
+  const format = readmeFormat(readme, readmeText);
+  const headings =
+    format === "rst" ? rstHeadings(readmeText) : markdownHeadings(readmeText);
+  const blocks =
+    format === "rst" ? rstCodeBlocks(readmeText) : fencedBlocks(readmeText);
+  const quickSections =
+    format === "rst"
+      ? rstQuickstartSections(readmeText)
+      : quickstartSections(readmeText);
+  const paragraph =
+    format === "rst"
+      ? firstParagraphRst(readmeText)
+      : firstParagraph(readmeText);
   const shellBlocks = blocks
     .filter(([lang]) => SHELL_LANGS.has(lang))
     .map(([, body]) => body);
@@ -2621,7 +3256,6 @@ export function auditRepository({ files, contents, target = "public repository" 
     });
   };
 
-  const paragraph = firstParagraph(readmeText);
   if (readmeText && readmeText.length >= 300 && paragraph.length >= 40) {
     add(
       "readme_overview",
@@ -2692,7 +3326,6 @@ export function auditRepository({ files, contents, target = "public repository" 
     );
   }
 
-  const quickSections = quickstartSections(readmeText);
   const quickHeading = quickSections.length ? quickSections[0][0] : null;
   const quickRunnable = quickSections.find(([, sectionBlocks]) =>
     firstRunnableCommand(sectionBlocks),
@@ -2817,7 +3450,9 @@ export function auditRepository({ files, contents, target = "public repository" 
     );
   }
 
-  const testFile = firstMatch(normalizedFiles, isTestFile);
+  const testFile = firstMatch(normalizedFiles, (path) =>
+    isTestFile(path, readText(index, path)),
+  );
   const readmeTests = TEST_COMMAND.test(readmeText);
   if (testFile || readmeTests) {
     add(
@@ -2973,9 +3608,7 @@ export function auditRepository({ files, contents, target = "public repository" 
     );
   }
 
-  const contribFile = firstMatch(normalizedFiles, (path) =>
-    /^contributing/i.test(lname(path)),
-  );
+  const contribFile = firstMatch(normalizedFiles, isContributingFile);
   const contribSection = headings.some((heading) =>
     /contribut/i.test(heading),
   );
@@ -3038,9 +3671,7 @@ export function auditRepository({ files, contents, target = "public repository" 
     );
   }
 
-  const changelog = firstMatch(normalizedFiles, (path) =>
-    /^(?:changelog|releases)/i.test(lname(path)),
-  );
+  const changelog = firstMatch(normalizedFiles, isReleaseEvidenceFile);
   if (changelog) {
     add(
       "release",

@@ -2,7 +2,14 @@ import { MAX_TEXT_BYTES } from "./audit.js";
 
 const API_ROOT = "https://api.github.com";
 const RAW_ROOT = "https://raw.githubusercontent.com";
-const README_NAMES = new Set(["readme.md", "readme.rst", "readme.txt", "readme"]);
+const README_NAMES = new Set([
+  "readme.md",
+  "readme.markdown",
+  "readme.rst",
+  "readme.rest",
+  "readme.txt",
+  "readme",
+]);
 const MANIFEST_NAMES = new Set([
   "skill.md",
   "package.json",
@@ -14,6 +21,7 @@ const MANIFEST_NAMES = new Set([
   "setup.py",
 ]);
 const MAX_WORKFLOWS = 16;
+const MAX_TEST_FILES = 24;
 
 export class GitHubPreviewError extends Error {
   constructor(message, { code = "UNKNOWN", status = 0, resetAt = null } = {}) {
@@ -47,10 +55,88 @@ function isProjectLicenseFile(path) {
     return false;
   }
   const name = lowerBasename(normalized);
-  return (
-    /^(?:license|licence|copying)/i.test(name) &&
-    !/(?:^|[._-])third[._-]?party(?:[._-]|$)/i.test(name)
-  );
+  const prefix = /^(license|licence|copying)/i.exec(name);
+  if (!prefix) {
+    return false;
+  }
+  const suffix = name.slice(prefix[1].length);
+  if (suffix && !/^[-_.]/.test(suffix)) {
+    return false;
+  }
+  const extensionPivot = name.lastIndexOf(".");
+  const extension = extensionPivot >= 0 ? name.slice(extensionPivot) : "";
+  if (
+    !new Set([
+      "",
+      ".md",
+      ".markdown",
+      ".rst",
+      ".txt",
+      ".adoc",
+      ".asciidoc",
+      ".org",
+      ".lesser",
+    ]).has(extension)
+  ) {
+    return false;
+  }
+  return !/(?:^|[._-])third[._-]?party(?:[._-]|$)/i.test(name);
+}
+
+function isTestCandidate(path) {
+  const parts = normalizedPath(path).toLowerCase().split("/");
+  const excludedDirectories = new Set([
+    "fixture",
+    "fixtures",
+    "__fixtures__",
+    "testdata",
+    "testfixture",
+    "testfixtures",
+    "__snapshots__",
+  ]);
+  if (
+    !parts.length ||
+    parts.slice(0, -1).some((part) => excludedDirectories.has(part))
+  ) {
+    return false;
+  }
+  const name = parts[parts.length - 1] ?? "";
+  if (name === "__init__.py" || name === "conftest.py") {
+    return false;
+  }
+  if (
+    name.startsWith("test_") ||
+    /_test\.[^.]+$/.test(name) ||
+    /\.(?:test|spec)\.[^.]+$/.test(name) ||
+    /_spec\.rb$/.test(name) ||
+    name.endsWith(".bats")
+  ) {
+    return true;
+  }
+  if (
+    !/\.(?:bats|c|cc|cpp|cs|go|java|js|jsx|kt|kts|mjs|php|ps1|py|rb|rs|sh|swift|ts|tsx)$/i.test(
+      name,
+    )
+  ) {
+    return false;
+  }
+  const testDirectories = new Set([
+    "test",
+    "tests",
+    "__tests__",
+    "spec",
+    "specs",
+  ]);
+  if (parts.length > 1 && testDirectories.has(parts[parts.length - 2])) {
+    return true;
+  }
+  for (let index = 0; index < Math.max(0, parts.length - 2); index += 1) {
+    const root = `${parts[index]}/${parts[index + 1]}/${parts[index + 2]}`;
+    if (root === "src/test/java" || root === "src/test/kotlin") {
+      return true;
+    }
+  }
+  return false;
 }
 
 async function readErrorPayload(response) {
@@ -247,9 +333,15 @@ export function selectContentPaths(files) {
     selected.add(workflow);
   }
 
+  const testFiles = ordered.filter(isTestCandidate);
+  for (const testFile of testFiles.slice(0, MAX_TEST_FILES)) {
+    selected.add(testFile);
+  }
+
   return {
     paths: [...selected],
     omittedWorkflowCount: Math.max(0, workflows.length - MAX_WORKFLOWS),
+    omittedTestCount: Math.max(0, testFiles.length - MAX_TEST_FILES),
   };
 }
 
@@ -421,6 +513,11 @@ export async function loadPublicRepository({
   if (selection.omittedWorkflowCount) {
     warnings.push(
       `Only the first ${MAX_WORKFLOWS} workflow files were read; ${selection.omittedWorkflowCount} more were not inspected.`,
+    );
+  }
+  if (selection.omittedTestCount) {
+    warnings.push(
+      `Only the first ${MAX_TEST_FILES} test files were read; ${selection.omittedTestCount} more were not inspected.`,
     );
   }
 
