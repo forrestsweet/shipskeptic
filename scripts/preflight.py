@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 MAX_TEXT_BYTES = 512_000
 SKIP_DIRS = {
     ".git",

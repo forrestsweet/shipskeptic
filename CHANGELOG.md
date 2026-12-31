@@ -2,6 +2,12 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.1.1 - 2026-12-31
+
+- Fixed continuous integration for Python 3.9 by pinning that job to
+  Ubuntu 22.04, where the interpreter is still available.
+- Verified Python 3.10 through 3.13 on the current `ubuntu-latest` runner.
+
 ## 0.1.0 - 2026-12-31
 
 - Added the zero-dependency, read-only preflight scanner.
