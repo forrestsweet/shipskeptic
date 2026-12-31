@@ -1,4 +1,4 @@
-export const VERSION = "0.4.3";
+export const VERSION = "0.4.4";
 export const MAX_TEXT_BYTES = 262_144;
 
 const README_NAMES = new Set(["readme.md", "readme.rst", "readme.txt", "readme"]);
@@ -35,6 +35,8 @@ const DEMO_MARKERS = [
   "vercel.app",
   "streamlit.app",
 ];
+const CONTROL_CHARACTERS =
+  /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 const SECRET_PATTERNS = [
   {
     pattern: /\b(?:gh[pousr]_[A-Za-z0-9_]{10,}|github_pat_[A-Za-z0-9_]{20,})\b/g,
@@ -43,28 +45,28 @@ const SECRET_PATTERNS = [
   { pattern: /\bAKIA[0-9A-Z]{16}\b/g, replacement: "[REDACTED]" },
   {
     pattern:
-      /(["']?authorization["']?[^\S\r\n]*:[^\S\r\n]*["']?(?:bearer|basic)[^\S\r\n]+)[^\s"']+/gi,
+      /(["']?(?:(?:proxy-)?authorization|(?:set-)?cookie|x-api-key|x-auth-token)["']?[^\S\r\n]*:).*/gi,
     replacement: "$1[REDACTED]",
   },
   {
     pattern:
-      /(["']?(?:--?)?(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key)["']?[^\S\r\n]*[:=][^\S\r\n]*)(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[^\s"']+)/gi,
+      /(["']?(?:--?)?(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key)["']?[^\S\r\n]*[:=][^\S\r\n]*)(?:(?:"(?:\\[^\r\n]|[^"\\\r\n])*"|'[^'\r\n]*'|\\[^\r\n]|[^\s"'\\;&|<>()])+)/gi,
     replacement: "$1[REDACTED]",
   },
   {
     pattern:
-      /(--?(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key)[^\S\r\n]+)(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[^\s"']+)/gi,
+      /(--?(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key)[^\S\r\n]+)(?:(?:"(?:\\[^\r\n]|[^"\\\r\n])*"|'[^'\r\n]*'|\\[^\r\n]|[^\s"'\\;&|<>()])+)/gi,
     replacement: "$1[REDACTED]",
   },
   {
     pattern:
-      /((?:^|[\s])(?:-u|--(?:proxy-)?user)(?:=|[^\S\r\n]+))(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"']+)/gim,
+      /((?:^|[\s])(?:-u(?:=|[^\S\r\n]*)?|--(?:proxy-)?user(?:=|[^\S\r\n]+)))(?:(?:"(?:\\[^\r\n]|[^"\\\r\n])*"|'[^'\r\n]*'|\\[^\r\n]|[^\s"'\\;&|<>()])+)/gi,
     replacement: "$1[REDACTED]",
   },
   {
     pattern:
-      /\b([a-z][a-z0-9+.-]*:\/\/)[^/\s@"']+(?=@)/gi,
-    replacement: "$1[REDACTED]",
+      /((?:^|[^a-z0-9+.-])[a-z][a-z0-9+.-]*:\/\/)[^/?#\s]*@/gi,
+    replacement: "$1[REDACTED]@",
   },
   {
     pattern:
@@ -396,8 +398,12 @@ export function firstParagraph(text) {
   return paragraph.join(" ");
 }
 
+function stripControlCharacters(value) {
+  return String(value ?? "").replace(CONTROL_CHARACTERS, " ");
+}
+
 export function sanitizeEvidence(text, limit = 180) {
-  let value = String(text ?? "").replace(/[\r\n]+/g, " ");
+  let value = stripControlCharacters(text);
   for (const { pattern, replacement } of SECRET_PATTERNS) {
     value = value.replace(pattern, replacement);
   }
@@ -468,7 +474,7 @@ export function licenseKind(text) {
       return versionedFamily(marker, family);
     }
   }
-  if (lowered.includes("gnu general public license")) {
+  if (hasTitle("gnu general public license")) {
     return "GPL";
   }
 
@@ -1530,8 +1536,7 @@ export function prioritizedFixes(report) {
 }
 
 function escapeMarkdownCell(value) {
-  return String(value ?? "")
-    .replace(/\r?\n/g, " ")
+  return stripControlCharacters(value)
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")

@@ -207,6 +207,53 @@ test("evidence redaction handles quoted and space-separated credentials", () => 
   assert.ok(output.match(/\[REDACTED\]/g).length >= values.length);
 });
 
+test("evidence redaction consumes compound shell arguments", () => {
+  const output = sanitizeEvidence(
+    `python3 demo.py --password=prefix\\ suffix --token=pre"middle"'tail' end`,
+    500,
+  );
+
+  for (const value of ["prefix", "suffix", "pre", "middle", "tail"]) {
+    assert.doesNotMatch(output, new RegExp(value));
+  }
+  assert.match(output, /\[REDACTED\]/);
+  assert.ok(output.endsWith(" end"));
+});
+
+test("sensitive HTTP headers redact remaining command text", () => {
+  for (const [command, secret] of [
+    [
+      "curl -H 'Authorization: Token opaque-credential' https://example.com/private",
+      "opaque-credential",
+    ],
+    [
+      "curl -H 'Cookie: sessionid=synthetic-secret-123' https://example.com/private",
+      "synthetic-secret-123",
+    ],
+  ]) {
+    const output = sanitizeEvidence(command, 500);
+    assert.doesNotMatch(output, new RegExp(secret));
+    assert.doesNotMatch(output, /https:\/\/example\.com/);
+    assert.match(output, /\[REDACTED\]/);
+  }
+});
+
+test("curl short options redact attached credentials", () => {
+  const output = sanitizeEvidence(
+    `curl -ualice:fixture-one -u"bob:fixture-two" --user "carol:fixture-three" --username keep-me`,
+    500,
+  );
+
+  for (const value of [
+    "alice:fixture-one",
+    "bob:fixture-two",
+    "carol:fixture-three",
+  ]) {
+    assert.doesNotMatch(output, new RegExp(value));
+  }
+  assert.match(output, /--username keep-me/);
+});
+
 test("evidence redaction handles comma values and HTTP credentials", () => {
   const values = ["correct,horse", "alice:basic-secret", "bob:url-secret"];
   const output = sanitizeEvidence(
@@ -237,6 +284,23 @@ test("evidence redaction handles URI userinfo for any scheme", () => {
   for (const [raw, expected] of cases) {
     assert.equal(sanitizeEvidence(raw, 500), expected);
   }
+});
+
+test("URI redaction handles apostrophes, repeated at signs, and long schemes", () => {
+  assert.equal(
+    sanitizeEvidence("postgres://alice:p'ass@db.example/app", 500),
+    "postgres://[REDACTED]@db.example/app",
+  );
+  assert.equal(
+    sanitizeEvidence("https://alice:part@rest@example.com/path", 500),
+    "https://[REDACTED]@example.com/path",
+  );
+
+  const longScheme = `https://${"a".repeat(20_000)}`;
+  assert.equal(
+    sanitizeEvidence(longScheme, 100),
+    `${longScheme.slice(0, 97)}...`,
+  );
 });
 
 test("Markdown parsers, license detection, and command detection match helpers", () => {
@@ -367,6 +431,20 @@ python3 demo.py
   assert.doesNotMatch(markdown, /<img/);
   assert.match(markdown, /&lt;img/);
   assert.doesNotMatch(markdown, /\[click\]\(https:\/\/evil\.example\)/);
+});
+
+test("terminal control characters are removed from evidence and Markdown", () => {
+  const report = auditRepository({
+    files: ["README.md"],
+    contents: {
+      "README.md": "# Control fixture\n",
+    },
+    target: "repo\u001b]52;c;c2VjcmV0\u0007",
+  });
+  const markdown = toMarkdown(report);
+
+  assert.doesNotMatch(sanitizeEvidence("\u001b[31mred\u0007"), /[\u001b\u0007]/);
+  assert.doesNotMatch(markdown, /[\u001b\u0007]/);
 });
 
 test("nested skill metadata does not override an incomplete root manifest", () => {
@@ -542,6 +620,29 @@ test("license family mentions do not override the title", () => {
   assert.equal(licenseKind(gplV3), "GPL");
   assert.equal(licenseKind(eplV2), "EPL-2.0");
   assert.equal(licenseKind(mplV2), "MPL-2.0");
+});
+
+test("GPL mentions require title evidence", () => {
+  assert.equal(
+    licenseKind(
+      "Proprietary software. It is not licensed under the GNU General Public License.",
+    ),
+    null,
+  );
+  assert.equal(
+    licenseKind(
+      "Permission is hereby granted, free of charge, to any person. " +
+        "This notice references the GNU General Public License.",
+    ),
+    "MIT",
+  );
+  assert.equal(
+    licenseKind(
+      "The Artistic License 2.0\nCopyright (c) 2000-2006. " +
+        "The GNU General Public License is not the governing license.",
+    ),
+    "Artistic-2.0",
+  );
 });
 
 test("a nested license does not mask a missing repository license", () => {

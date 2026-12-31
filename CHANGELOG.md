@@ -2,6 +2,25 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.4.4 - 2026-12-31
+
+- Consumed complete compound shell credential arguments, including escaped
+  whitespace and adjacent quoted fragments, in both scanners.
+- Redacted the remaining command text when sensitive HTTP headers appeared,
+  including authorization, proxy authorization, cookie, API key, and auth token
+  headers.
+- Redacted credentials attached directly to `curl -u` while keeping long
+  options limited to `=` or whitespace boundaries.
+- Hardened URI user-information redaction for apostrophes, repeated `@`
+  characters, and long scheme-like inputs.
+- Opened scanner inputs with nonblocking flags and rechecked the opened file
+  type so a FIFO swap is rejected without blocking.
+- Removed terminal control characters and bidirectional control characters
+  from evidence and rendered Markdown in Python and browser output.
+- Required title evidence before recognizing GPL so body-text mentions no
+  longer create false positives or override other license titles.
+- Expanded verification to 53 Python tests and 38 dependency-free Node tests.
+
 ## 0.4.3 - 2026-12-31
 
 - Rejected nested angle brackets in Markdown image destinations, removing
