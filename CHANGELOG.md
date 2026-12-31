@@ -2,6 +2,16 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.4.12 - 2026-12-31
+
+- Reported the count and first path of ignored nested manifests when a
+  repository has no supported root manifest, instead of suggesting that a
+  project with nested npm or plugin metadata has no metadata at all.
+- Clarified that nested metadata does not earn credit and that a supported
+  manifest must be at the repository root, except for the explicit
+  `.codex-plugin/plugin.json` path.
+- Expanded verification to 106 Python tests and 72 dependency-free Node tests.
+
 ## 0.4.11 - 2026-12-31
 
 - Redacted npm registry auth settings outside `npm` commands, signed URL query

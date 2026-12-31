@@ -880,6 +880,23 @@ test("nested skill metadata does not override an incomplete root manifest", () =
   assert.equal(metadata.evidence, "package.json");
 });
 
+test("a missing root manifest names ignored nested manifests", () => {
+  const report = auditRepository({
+    files: [
+      "apps/web/package.json",
+      "packaging/plugin/.claude-plugin/plugin.json",
+    ],
+  });
+  const metadata = report.signals.find((signal) => signal.id === "metadata");
+
+  assert.equal(metadata.status, "fail");
+  assert.equal(metadata.points, 0);
+  assert.match(metadata.evidence, /ignored 2 nested manifests/);
+  assert.match(metadata.evidence, /apps\/web\/package\.json/);
+  assert.match(metadata.fix, /repository root/);
+  assert.match(metadata.fix, /\.codex-plugin\/plugin\.json/);
+});
+
 test("manifest fields must contain non-empty strings", () => {
   const emptyFixtures = [
     ["pyproject.toml", 'name = ""\ndescription = ""\n'],
@@ -1532,7 +1549,7 @@ test("the public site exposes canonical, social, and crawler metadata", () => {
   assert.equal(application["@type"], "SoftwareApplication");
   assert.equal(application.url, canonical);
   assert.equal(application.image, socialImage);
-  assert.equal(application.softwareVersion, "0.4.11");
+  assert.equal(application.softwareVersion, "0.4.12");
   assert.match(robots, /^User-agent: \*$/m);
   assert.match(robots, /^Allow: \/$/m);
   assert.ok(robots.includes(`Sitemap: ${canonical}sitemap.xml`));

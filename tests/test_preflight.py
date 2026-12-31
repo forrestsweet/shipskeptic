@@ -1589,6 +1589,29 @@ Run ``python3 -m unittest discover -s tests -v``.
             self.assertEqual(metadata["status"], "pass")
             self.assertEqual(metadata["evidence"], ".codex-plugin/plugin.json")
 
+    def test_missing_root_manifest_names_ignored_nested_manifests(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write(
+                root,
+                "apps/web/package.json",
+                '{"name": "web-app", "description": "A nested app."}\n',
+            )
+            write(
+                root,
+                "packaging/plugin/.claude-plugin/plugin.json",
+                '{"name": "plugin", "description": "A nested plugin."}\n',
+            )
+            report = preflight.scan(root)
+
+        metadata = next(s for s in report["signals"] if s["id"] == "metadata")
+        self.assertEqual(metadata["status"], "fail")
+        self.assertEqual(metadata["points"], 0)
+        self.assertIn("ignored 2 nested manifests", metadata["evidence"])
+        self.assertIn("apps/web/package.json", metadata["evidence"])
+        self.assertIn("repository root", metadata["fix"])
+        self.assertIn(".codex-plugin/plugin.json", metadata["fix"])
+
     def test_manifest_fields_must_have_nonempty_values(self) -> None:
         fixtures = (
             ("pyproject.toml", 'name = ""\ndescription = ""\n'),

@@ -65,8 +65,8 @@ python3 -m unittest discover -s tests -v
 node --test tests/site.test.mjs
 ```
 
-The 105-test Python suite covers the local scanner, CLI, GitHub Action,
-redaction, and fixtures. The 71-test Node suite covers the browser audit
+The 106-test Python suite covers the local scanner, CLI, GitHub Action,
+redaction, and fixtures. The 72-test Node suite covers the browser audit
 engine and GitHub API client with mocked responses; it needs Node.js 20 or
 newer and no packages.
 
@@ -91,7 +91,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: shipskeptic
-        uses: forrestsweet/shipskeptic@v0.4.11
+        uses: forrestsweet/shipskeptic@v0.4.12
         with:
           path: "."
           min-score: 90
@@ -137,8 +137,10 @@ Project metadata is read without executing target code. Supported sources
 include `SKILL.md` frontmatter, `package.json`, `pyproject.toml`,
 `Cargo.toml`, plugin manifests, `setup.cfg`, and literal metadata in `setup.py`.
 An incomplete root manifest remains partial credit and does not override a
-complete standard root manifest. Nested metadata files are ignored unless they
-are an explicit `.codex-plugin/plugin.json` path.
+complete standard root manifest. Nested metadata files are ignored for scoring
+unless they are an explicit `.codex-plugin/plugin.json` path; when no supported
+root manifest exists, the report names how many nested manifests were ignored
+and the first such path so the suggested fix is actionable.
 
 Read the full [rubric](skills/shipskeptic/references/rubric.md) for
 partial-credit rules and the P0/P1/P2 interpretation used by a reviewer.

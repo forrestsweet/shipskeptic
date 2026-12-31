@@ -1,7 +1,19 @@
-export const VERSION = "0.4.11";
+export const VERSION = "0.4.12";
 export const MAX_TEXT_BYTES = 262_144;
 
 const README_NAMES = new Set(["readme.md", "readme.rst", "readme.txt", "readme"]);
+const NESTED_MANIFEST_NAMES = new Set([
+  "skill.md",
+  "package.json",
+  "pyproject.toml",
+  "cargo.toml",
+  "plugin.json",
+  "setup.cfg",
+  "setup.py",
+  "go.mod",
+  "gemfile",
+  "composer.json",
+]);
 const SHELL_LANGS = new Set([
   "",
   "bash",
@@ -2450,6 +2462,11 @@ function exactFile(files, name) {
   return files.find((path) => path.toLowerCase() === target);
 }
 
+function isNestedManifestPath(path) {
+  const clean = cleanPath(path);
+  return clean.includes("/") && NESTED_MANIFEST_NAMES.has(lname(clean));
+}
+
 function readManifest(files, index) {
   let incomplete = null;
 
@@ -2931,6 +2948,19 @@ export function auditRepository({ files, contents, target = "public repository" 
       "Give the project a clear package/skill name and one-sentence description.",
     );
   } else {
+    const nestedManifests = normalizedFiles.filter(isNestedManifestPath);
+    let evidence = "No supported manifest or SKILL.md frontmatter found";
+    let fix =
+      "Add standard metadata that a catalog or package manager can read.";
+    if (nestedManifests.length) {
+      const noun =
+        nestedManifests.length === 1 ? "manifest" : "manifests";
+      evidence =
+        `No supported root manifest or SKILL.md frontmatter; ignored ` +
+        `${nestedManifests.length} nested ${noun} (first: ${nestedManifests[0]})`;
+      fix =
+        "Add or move a supported manifest to the repository root; nested metadata is ignored except .codex-plugin/plugin.json.";
+    }
     add(
       "metadata",
       "Clarity",
@@ -2938,8 +2968,8 @@ export function auditRepository({ files, contents, target = "public repository" 
       "fail",
       0,
       8,
-      "No supported manifest or SKILL.md frontmatter found",
-      "Add standard metadata that a catalog or package manager can read.",
+      evidence,
+      fix,
     );
   }
 

@@ -23,7 +23,7 @@ from typing import Iterable, Optional, Union
 from urllib.parse import urlsplit
 
 
-VERSION = "0.4.11"
+VERSION = "0.4.12"
 MAX_TEXT_BYTES = 512_000
 SKIP_DIRS = {
     ".git",
@@ -39,6 +39,18 @@ SKIP_DIRS = {
     "__pycache__",
     ".next",
     ".cache",
+}
+NESTED_MANIFEST_NAMES = {
+    "skill.md",
+    "package.json",
+    "pyproject.toml",
+    "cargo.toml",
+    "plugin.json",
+    "setup.cfg",
+    "setup.py",
+    "go.mod",
+    "gemfile",
+    "composer.json",
 }
 SHELL_LANGS = {
     "",
@@ -2327,6 +2339,10 @@ def exact_file(files: Iterable[str], name: str) -> Optional[str]:
     return first_match(files, lambda path: path.lower() == target)
 
 
+def is_nested_manifest_path(path: str) -> bool:
+    return "/" in path and lname(path) in NESTED_MANIFEST_NAMES
+
+
 def read_manifest(root: Path, files: list[str]) -> tuple[bool, bool, str]:
     """Return (manifest exists, name and description found, evidence)."""
     incomplete: Optional[str] = None
@@ -2867,7 +2883,18 @@ def scan(root: Path) -> dict:
     elif manifest_exists:
         add("metadata", "Clarity", "Project metadata", "warn", 4, 8, manifest_path, "Give the project a clear package/skill name and one-sentence description.")
     else:
-        add("metadata", "Clarity", "Project metadata", "fail", 0, 8, "No supported manifest or SKILL.md frontmatter found", "Add standard metadata that a catalog or package manager can read.")
+        nested_manifests = [path for path in files if is_nested_manifest_path(path)]
+        if nested_manifests:
+            noun = "manifest" if len(nested_manifests) == 1 else "manifests"
+            evidence = (
+                f"No supported root manifest or SKILL.md frontmatter; ignored "
+                f"{len(nested_manifests)} nested {noun} (first: {nested_manifests[0]})"
+            )
+            fix = "Add or move a supported manifest to the repository root; nested metadata is ignored except .codex-plugin/plugin.json."
+        else:
+            evidence = "No supported manifest or SKILL.md frontmatter found"
+            fix = "Add standard metadata that a catalog or package manager can read."
+        add("metadata", "Clarity", "Project metadata", "fail", 0, 8, evidence, fix)
 
     # 10. Contribution path (6)
     contrib_file = first_match(files, lambda p: lname(p).startswith("contributing"))
