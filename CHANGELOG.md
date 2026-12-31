@@ -2,6 +2,20 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.4.11 - 2026-12-31
+
+- Redacted npm registry auth settings outside `npm` commands, signed URL query
+  credentials, Redis CLI passwords, and curl option clusters in both scanners.
+- Decoded quoted and escaped shell words before option detection, recursively
+  inspected shell and timeout wrapper commands, and failed closed on unknown
+  wrapper syntax.
+- Kept password-stdin pipeline redaction connected across shell grouping and
+  newline continuations after a pipe, including quoted `--password-stdin`.
+- Distinguished the cross-platform manual workflow from the bundled scanner's
+  root-anchored no-follow read requirement and exit status `2` on unsupported
+  hosts.
+- Expanded verification to 105 Python tests and 71 dependency-free Node tests.
+
 ## 0.4.10 - 2026-12-31
 
 - Expanded credential-name coverage for signing, encryption, secret, PGP, and

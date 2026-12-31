@@ -416,6 +416,166 @@ test("curl short options redact attached credentials", () => {
   assert.match(output, /--username keep-me/);
 });
 
+test("npm auth token settings redact outside npm commands", () => {
+  const commands = [
+    "echo '//registry.npmjs.org/:_authToken=fixture-token' >> ~/.npmrc",
+    "echo '//registry.npmjs.org/:_auth=fixture-auth' >> ~/.npmrc",
+    "echo '//registry.npmjs.org/:_password=fixture-password' >> ~/.npmrc",
+  ];
+
+  for (const command of commands) {
+    const output = sanitizeEvidence(command, 500);
+    assert.doesNotMatch(output, /fixture-/);
+    assert.match(output, /\[REDACTED\]/);
+  }
+});
+
+test("signed URL query values are redacted", () => {
+  const cases = [
+    ["curl 'https://example.invalid/?sv=1&sig=fixture-sig'", "fixture-sig"],
+    [
+      "curl 'https://bucket.example/file?X-Amz-Signature=fixture-amz'",
+      "fixture-amz",
+    ],
+    [
+      "curl 'https://storage.example/file?X-Goog-Credential=fixture-google'",
+      "fixture-google",
+    ],
+  ];
+
+  for (const [command, secret] of cases) {
+    const output = sanitizeEvidence(command, 500);
+    assert.doesNotMatch(output, new RegExp(secret));
+    assert.match(output, /\[REDACTED\]/);
+  }
+});
+
+test("curl option clusters redact separate and attached credentials", () => {
+  const commands = [
+    "curl -su alice:fixture-one https://example.invalid",
+    "curl -sualice:fixture-two https://example.invalid",
+    "curl -fsu alice:fixture-three https://example.invalid",
+  ];
+
+  for (const command of commands) {
+    const output = sanitizeEvidence(command, 500);
+    assert.doesNotMatch(output, /fixture-/);
+    assert.match(output, /\[REDACTED\]/);
+  }
+});
+
+test("quoted and escaped curl options are decoded before redaction", () => {
+  const commands = [
+    "curl -'u' alice:fixture-quoted https://example.invalid",
+    String.raw`curl --us\er alice:fixture-escaped https://example.invalid`,
+  ];
+
+  for (const command of commands) {
+    const output = sanitizeEvidence(command, 500);
+    assert.doesNotMatch(output, /fixture-/);
+    assert.match(output, /\[REDACTED\]/);
+  }
+});
+
+test("redis-cli credentials are redacted", () => {
+  const commands = [
+    "redis-cli -a fixture-one ping",
+    "redis-cli -afixture-two ping",
+    "redis-cli --pass fixture-three ping",
+    "redis-cli --pass=fixture-four ping",
+  ];
+
+  for (const command of commands) {
+    const output = sanitizeEvidence(command, 500);
+    assert.doesNotMatch(output, /fixture-/);
+    assert.match(output, /\[REDACTED\]/);
+  }
+});
+
+test("shell and timeout wrappers recursively redact commands", () => {
+  const commands = [
+    "sh -c 'curl -u alice:fixture-sh https://example.invalid'",
+    "bash -lc 'curl -su alice:fixture-bash https://example.invalid'",
+    "zsh -c 'redis-cli -a fixture-zsh ping'",
+    "timeout 10 curl -u alice:fixture-timeout https://example.invalid",
+    "timeout --preserve-status 10 curl -u alice:fixture-timeout https://example.invalid",
+  ];
+
+  for (const command of commands) {
+    const output = sanitizeEvidence(command, 500);
+    assert.doesNotMatch(output, /fixture-/);
+    assert.match(output, /\[REDACTED\]/);
+  }
+
+  assert.equal(
+    sanitizeEvidence(
+      "sh --unknown-wrapper -c 'curl -u alice:fixture-secret https://example.invalid'",
+      500,
+    ),
+    "[REDACTED]",
+  );
+});
+
+test("shell grouping keeps password-stdin pipelines redacted", () => {
+  const output = sanitizeEvidence(
+    "echo 'fixture-password' | { docker login --password-stdin; }",
+    500,
+  );
+
+  assert.doesNotMatch(output, /fixture-password/);
+  assert.match(output, /\[REDACTED\] \| \{ \[REDACTED\]; \}/);
+});
+
+test("quoted password-stdin options are recognized", () => {
+  const output = sanitizeEvidence(
+    "echo fixture-password | docker login --'password-stdin'",
+    500,
+  );
+
+  assert.equal(output, "[REDACTED] | [REDACTED]");
+});
+
+test("multiline password-stdin pipelines are selected and redacted", () => {
+  const report = auditRepository({
+    files: ["README.md"],
+    contents: {
+      "README.md":
+        "# Continued Pipeline\n\n" +
+        "This project explains a continued pipeline for a reviewer " +
+        "checking credential handling.\n\n" +
+        "## Quickstart\n\n" +
+        "```bash\n" +
+        "python3 producer.py |\n" +
+        "docker login --password-stdin\n" +
+        "```\n",
+    },
+  });
+  const runnable = report.signals.find(
+    (signal) => signal.id === "runnable_command",
+  );
+
+  assert.equal(runnable.evidence, "README.md: [REDACTED] | [REDACTED]");
+  assert.doesNotMatch(runnable.evidence, /producer\.py|docker login/);
+});
+
+test("packaged skill distinguishes manual and scanner compatibility", () => {
+  const skill = readFileSync(
+    path.join(ROOT, "skills", "shipskeptic", "SKILL.md"),
+    "utf8",
+  );
+  const header = skill.split("---", 3)[1];
+  const compatibility = header
+    .split(/\r?\n/)
+    .find((line) => line.startsWith("compatibility:"));
+
+  assert.ok(compatibility, "expected compatibility metadata");
+  assert.match(compatibility, /manual review workflow is cross-platform/i);
+  assert.match(compatibility, /dir_fd/);
+  assert.match(compatibility, /O_DIRECTORY/i);
+  assert.match(compatibility, /O_NOFOLLOW/i);
+  assert.match(compatibility, /exits with status `2`/i);
+});
+
 test("command-specific credentials redact without ordinary flag false positives", () => {
   const cases = [
     [
@@ -1372,7 +1532,7 @@ test("the public site exposes canonical, social, and crawler metadata", () => {
   assert.equal(application["@type"], "SoftwareApplication");
   assert.equal(application.url, canonical);
   assert.equal(application.image, socialImage);
-  assert.equal(application.softwareVersion, "0.4.10");
+  assert.equal(application.softwareVersion, "0.4.11");
   assert.match(robots, /^User-agent: \*$/m);
   assert.match(robots, /^Allow: \/$/m);
   assert.ok(robots.includes(`Sitemap: ${canonical}sitemap.xml`));

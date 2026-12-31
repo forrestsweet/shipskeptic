@@ -65,8 +65,8 @@ python3 -m unittest discover -s tests -v
 node --test tests/site.test.mjs
 ```
 
-The 95-test Python suite covers the local scanner, CLI, GitHub Action,
-redaction, and fixtures. The 61-test Node suite covers the browser audit
+The 105-test Python suite covers the local scanner, CLI, GitHub Action,
+redaction, and fixtures. The 71-test Node suite covers the browser audit
 engine and GitHub API client with mocked responses; it needs Node.js 20 or
 newer and no packages.
 
@@ -91,7 +91,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: shipskeptic
-        uses: forrestsweet/shipskeptic@v0.4.10
+        uses: forrestsweet/shipskeptic@v0.4.11
         with:
           path: "."
           min-score: 90
