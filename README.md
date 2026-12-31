@@ -7,12 +7,20 @@ find the gaps a busy stranger sees in the first 30 seconds: unclear promises,
 missing proof, fragile quickstarts, weak trust signals, and launch plans that
 attract drive-by reactions instead of real users.
 
-It is a zero-dependency local scanner plus an agent skill for evidence-based
-review. The scanner reports visible launch-surface signals without changing the
-repository. The skill adds a cold-visitor test, a safe first-run check, and an
-honest seven-day feedback plan.
+It is a zero-dependency local scanner, a read-only browser preview, plus an
+agent skill for evidence-based review. Both scanners report visible
+launch-surface signals without changing the target repository. The skill adds
+a cold-visitor test, a safe first-run check, and an honest seven-day feedback
+plan.
 
 ![ShipSkeptic preflight output rendered from a real local run](docs/preflight-demo.svg)
+
+**Browser preview:** <https://forrestsweet.github.io/shipskeptic/>. Enter a
+public `owner/repository` or GitHub URL to inspect 13 launch-surface signals in
+the browser. The preview uses GitHub's public API anonymously (60 requests per
+hour per IP), reads selected files as inert text, and never executes target
+code. It cannot read local git tags, private repositories, or file history, so
+the local Python scanner remains the more complete check.
 
 ## Why ShipSkeptic
 
@@ -23,7 +31,9 @@ is credible. ShipSkeptic turns that gap into a short, reproducible audit.
 It is deliberately narrow:
 
 - It scores **launch-surface evidence**, not product quality or honesty.
-- It checks files locally and never executes a target repository's commands.
+- The local scanner makes no network requests; the browser preview only reads
+  selected public files through the GitHub API. Neither executes a target
+  repository's commands.
 - It names concrete missing evidence instead of offering generic marketing advice.
 - It recommends real feedback and useful follow-ups, not bots, follow trains, or
   purchased engagement.
@@ -48,7 +58,12 @@ Run the project's own verification:
 
 ```bash
 python3 -m unittest discover -s tests -v
+node --test tests/site.test.mjs
 ```
+
+The Python suite covers the local scanner, CLI, GitHub Action, redaction, and
+fixtures. The Node suite covers the browser audit engine and GitHub API client
+with mocked responses; it needs Node.js 20 or newer and no packages.
 
 ## Use as a GitHub Action
 
@@ -71,7 +86,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: shipskeptic
-        uses: forrestsweet/shipskeptic@v0.2.1
+        uses: forrestsweet/shipskeptic@v0.3.0
         with:
           path: "."
           min-score: 90
@@ -172,19 +187,24 @@ bad. Use the report as a map of visible evidence, then inspect and test.
 
 ## Security and privacy
 
-ShipSkeptic is designed for local, read-only inspection:
+Both modes are read-only and treat repository contents as untrusted text:
 
-- It makes no network requests.
-- It does not import or execute code from the repository being reviewed.
-- It ignores symbolic links while collecting files, preventing external reads.
-- It reads at most 512 KB from each relevant text file.
-- It redacts common token, password, authorization, and query-secret patterns
-  before putting command text into evidence.
-- The only subprocess it may run is `git tag --list` for a local repository.
+- The local Python scanner makes no network requests. It reads local files
+  without importing or executing target code, ignores symbolic links while
+  collecting files, and reads at most 512 KB from each relevant text file.
+- The browser preview fetches public repository metadata, the default-branch
+  tree, and selected text files from `api.github.com` and
+  `raw.githubusercontent.com`. It sends no repository credentials and never
+  evaluates scripts, links, or commands found in target files.
+- Both modes redact common token, password, authorization, and query-secret
+  patterns before putting command text into evidence.
+- The only subprocess the local tool may run is `git tag --list` for a local
+  repository.
 
 These safeguards reduce risk but do not make an untrusted repository harmless.
-For a repository you do not trust, run the tool in a disposable virtual machine
-or container. Never place live credentials in a README command example.
+For a repository you do not trust, run the local tool in a disposable virtual
+machine or container. Never place live credentials in a README command
+example.
 
 For a private vulnerability report, use the repository's
 [GitHub security advisory form](https://github.com/forrestsweet/shipskeptic/security/advisories/new).

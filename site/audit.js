@@ -1,0 +1,1153 @@
+export const VERSION = "0.3.0";
+export const MAX_TEXT_BYTES = 262_144;
+
+const README_NAMES = new Set(["readme.md", "readme.rst", "readme.txt", "readme"]);
+const SHELL_LANGS = new Set([
+  "",
+  "bash",
+  "sh",
+  "shell",
+  "zsh",
+  "console",
+  "powershell",
+  "ps1",
+  "cmd",
+]);
+const COMMAND_HINT =
+  /^(?:python3?|pipx?|uv|npm|npx|pnpm|yarn|bun|cargo|go|make|docker|git|curl|brew|apt|winget|deno|just)\b/;
+const TEST_COMMAND =
+  /\b(?:pytest|python3?\s+-m\s+unittest|npm\s+test|pnpm\s+test|yarn\s+test|cargo\s+test|go\s+test|dotnet\s+test|mvn\s+test|gradle\s+test|make\s+test|just\s+test)\b/i;
+const DEMO_URL =
+  /https?:\/\/[^\s)"'>]+(?:youtube\.com|youtu\.be|vimeo\.com|loom\.com|asciinema\.org|demo|playground|pages\.dev|vercel\.app|streamlit\.app)/i;
+const SECRET_PATTERNS = [
+  {
+    pattern: /\b(?:gh[pousr]_[A-Za-z0-9_]{10,}|github_pat_[A-Za-z0-9_]{20,})\b/g,
+    replacement: "[REDACTED]",
+  },
+  { pattern: /\bAKIA[0-9A-Z]{16}\b/g, replacement: "[REDACTED]" },
+  {
+    pattern: /(authorization\s*:\s*(?:bearer|basic)\s+)[^\s"']+/gi,
+    replacement: "$1[REDACTED]",
+  },
+  {
+    pattern:
+      /((?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key)\s*[:=]\s*)[^\s"',;]+/gi,
+    replacement: "$1[REDACTED]",
+  },
+  {
+    pattern: /([?&](?:access_token|token|key|secret|password)=)[^&\s]+/gi,
+    replacement: "$1[REDACTED]",
+  },
+];
+
+const SIGNAL_LABELS = {
+  readme_overview: "README with overview",
+  readme_structure: "Scannable README",
+  quickstart: "Quickstart section with command",
+  runnable_command: "Copy-paste command",
+  visible_proof: "Product visual or live demo",
+  verification: "Verification path",
+  ci: "CI workflow",
+  license: "Recognized license",
+  metadata: "Project metadata",
+  contribution: "Contribution path",
+  support: "Support and security route",
+  release: "Release evidence",
+  hygiene: "Repository hygiene",
+};
+
+function cleanPath(path) {
+  return String(path ?? "")
+    .replace(/\\/g, "/")
+    .replace(/^\.\/+/, "")
+    .replace(/^\/+/, "")
+    .replace(/\/+/g, "/");
+}
+
+function lname(path) {
+  const clean = cleanPath(path);
+  return clean.slice(clean.lastIndexOf("/") + 1).toLowerCase();
+}
+
+function firstMatch(files, predicate) {
+  return files.find((name) => predicate(cleanPath(name)));
+}
+
+function normalizeFiles(files) {
+  return [...new Set((files ?? []).map(cleanPath).filter(Boolean))].sort((a, b) =>
+    a.localeCompare(b),
+  );
+}
+
+function contentIndex(contents) {
+  const index = new Map();
+  if (contents instanceof Map) {
+    for (const [path, text] of contents) {
+      index.set(cleanPath(path).toLowerCase(), String(text ?? ""));
+    }
+    return index;
+  }
+  for (const [path, text] of Object.entries(contents ?? {})) {
+    index.set(cleanPath(path).toLowerCase(), String(text ?? ""));
+  }
+  return index;
+}
+
+function readText(index, path) {
+  return path ? (index.get(cleanPath(path).toLowerCase()) ?? "") : "";
+}
+
+export function parseRepositoryTarget(input) {
+  let raw = String(input ?? "").trim();
+  if (!raw) {
+    throw new TypeError("Enter a public GitHub repository.");
+  }
+
+  let owner = "";
+  let repo = "";
+
+  const withProtocol = /^https?:\/\//i.test(raw);
+  const looksLikeHost = /^(?:www\.)?github\.com\//i.test(raw);
+
+  if (withProtocol || looksLikeHost) {
+    const url = new URL(withProtocol ? raw : `https://${raw}`);
+    if (!["github.com", "www.github.com"].includes(url.hostname.toLowerCase())) {
+      throw new TypeError("Only public repositories hosted on github.com are supported.");
+    }
+    const parts = url.pathname.split("/").filter(Boolean);
+    if (parts.length < 2) {
+      throw new TypeError("Use owner/repository or a full GitHub repository URL.");
+    }
+    [owner, repo] = parts;
+  } else {
+    const parts = raw.replace(/^\/+|\/+$/g, "").split("/");
+    if (parts.length < 2 || !parts[0] || !parts[1]) {
+      throw new TypeError("Use the form owner/repository.");
+    }
+    [owner, repo] = parts;
+  }
+
+  owner = owner.trim();
+  repo = repo.replace(/\.git$/i, "").trim();
+
+  if (!/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/.test(owner)) {
+    throw new TypeError("That GitHub owner name is not valid.");
+  }
+  if (
+    !repo ||
+    repo.length > 100 ||
+    repo === "." ||
+    repo === ".." ||
+    !/^[A-Za-z0-9._-]+$/.test(repo)
+  ) {
+    throw new TypeError("That GitHub repository name is not valid.");
+  }
+
+  return {
+    owner,
+    repo,
+    fullName: `${owner}/${repo}`,
+    canonicalUrl: `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`,
+  };
+}
+
+export function frontmatter(text) {
+  const source = String(text ?? "");
+  if (!source.startsWith("---\n")) {
+    return {};
+  }
+  const end = source.indexOf("\n---", 4);
+  if (end < 0) {
+    return {};
+  }
+  const meta = {};
+  for (const line of source.slice(4, end).split("\n")) {
+    if (!line.includes(":") || /^\s/.test(line)) {
+      continue;
+    }
+    const pivot = line.indexOf(":");
+    const key = line.slice(0, pivot).trim().toLowerCase();
+    const value = line
+      .slice(pivot + 1)
+      .trim()
+      .replace(/^(["'])(.*)\1$/, "$2");
+    meta[key] = value;
+  }
+  return meta;
+}
+
+export function markdownHeadings(text) {
+  const headings = [];
+  let inFence = false;
+  for (const line of String(text ?? "").split(/\r?\n/)) {
+    if (line.trim().startsWith("```")) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) {
+      continue;
+    }
+    const match = /^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$/.exec(line);
+    if (match) {
+      headings.push(match[1]);
+    }
+  }
+  return headings;
+}
+
+export function fencedBlocks(text) {
+  const blocks = [];
+  const pattern = /```([^\n`]*)\n([\s\S]*?)```/g;
+  for (const match of String(text ?? "").matchAll(pattern)) {
+    const header = match[1].trim();
+    const lang = header ? header.split(/\s+/)[0].toLowerCase() : "";
+    blocks.push([lang, match[2]]);
+  }
+  return blocks;
+}
+
+export function firstParagraph(text) {
+  const lines = String(text ?? "").split(/\r?\n/);
+  let start = 0;
+  if (lines[0] && lines[0].trim().startsWith("#")) {
+    start = 1;
+  }
+  const paragraph = [];
+  for (const line of lines.slice(start)) {
+    const stripped = line.trim();
+    if (!stripped) {
+      if (paragraph.length) {
+        break;
+      }
+      continue;
+    }
+    if (
+      stripped.startsWith("#") ||
+      stripped.startsWith("```") ||
+      stripped.startsWith("![") ||
+      stripped.startsWith("<img") ||
+      stripped.startsWith("[![") ||
+      stripped.startsWith("---")
+    ) {
+      if (paragraph.length) {
+        break;
+      }
+      continue;
+    }
+    paragraph.push(stripped);
+  }
+  return paragraph.join(" ");
+}
+
+export function sanitizeEvidence(text, limit = 180) {
+  let value = String(text ?? "").replace(/[\r\n]+/g, " ");
+  for (const { pattern, replacement } of SECRET_PATTERNS) {
+    value = value.replace(pattern, replacement);
+  }
+  value = value.replace(/\s+/g, " ").trim();
+  if (value.length > limit) {
+    value = `${value.slice(0, Math.max(0, limit - 3)).trimEnd()}...`;
+  }
+  return value || "[empty]";
+}
+
+export function licenseKind(text) {
+  const lowered = String(text ?? "").toLowerCase();
+  const markers = [
+    ["MIT", "permission is hereby granted, free of charge"],
+    ["Apache-2.0", "apache license"],
+    ["GPL", "gnu general public license"],
+    ["BSD", "redistribution and use in source and binary forms"],
+    ["MPL-2.0", "mozilla public license"],
+    [
+      "Unlicense",
+      "this is free and unencumbered software released into the public domain",
+    ],
+  ];
+  return markers.find(([, marker]) => lowered.includes(marker))?.[0] ?? null;
+}
+
+function normalizeRelativeUrl(value) {
+  let decoded = value;
+  try {
+    decoded = decodeURIComponent(value);
+  } catch {
+    // Leave malformed URL encoding as entered.
+  }
+  const parts = [];
+  for (const part of decoded.replace(/^\/+/, "").split("/")) {
+    if (!part || part === ".") {
+      continue;
+    }
+    if (part === "..") {
+      if (!parts.length) {
+        return null;
+      }
+      parts.pop();
+      continue;
+    }
+    parts.push(part);
+  }
+  return parts.join("/").toLowerCase();
+}
+
+function hasDemoUrl(text) {
+  return DEMO_URL.test(String(text ?? ""));
+}
+
+function hasNonBadgeVisual(text, files) {
+  const localFiles = new Set(files.map((path) => cleanPath(path).toLowerCase()));
+  const badgeWords = ["badge", "shield", "build-status", "coverage"];
+  const isBadge = (value) => badgeWords.some((word) => value.includes(word));
+  const usable = (url) => {
+    const trimmed = url.split("#")[0].split("?")[0];
+    if (/^(?:https?:)?\/\//i.test(trimmed)) {
+      return true;
+    }
+    if (/^(?:data:|mailto:)/i.test(trimmed)) {
+      return false;
+    }
+    const normalized = normalizeRelativeUrl(trimmed);
+    return Boolean(normalized && localFiles.has(normalized));
+  };
+
+  for (const match of String(text ?? "").matchAll(/!\[([^\]]*)\]\(([^)\s]+)/g)) {
+    const marker = `${match[1]} ${match[2]}`.toLowerCase();
+    if (!isBadge(marker) && usable(match[2])) {
+      return true;
+    }
+  }
+
+  for (const match of String(text ?? "").matchAll(
+    /<img\b[^>]*\bsrc=["']([^"']+)/gi,
+  )) {
+    if (!isBadge(match[1].toLowerCase()) && usable(match[1])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function commandLine(body, requireKnownCommand) {
+  const shellKeywords = new Set([
+    "case",
+    "do",
+    "done",
+    "elif",
+    "else",
+    "esac",
+    "fi",
+    "for",
+    "function",
+    "if",
+    "then",
+    "while",
+  ]);
+  for (const rawLine of String(body ?? "").split(/\r?\n/)) {
+    let line = rawLine.trim();
+    if (!line || line.startsWith("#") || line.startsWith("//")) {
+      continue;
+    }
+    line = line.replace(/^(?:\$\s+|>\s+)/, "");
+    if (requireKnownCommand) {
+      if (COMMAND_HINT.test(line)) {
+        return line;
+      }
+      continue;
+    }
+    const match = /^([A-Za-z][A-Za-z0-9_.+-]*)(?:\s+(.+))?$/.exec(line);
+    if (!match) {
+      continue;
+    }
+    const executable = match[1];
+    const argumentsText = (match[2] ?? "").trim();
+    if (shellKeywords.has(executable.toLowerCase()) || !argumentsText) {
+      continue;
+    }
+    return line;
+  }
+  return null;
+}
+
+export function firstRunnableCommand(blocks) {
+  for (const body of blocks) {
+    const found = commandLine(body, true);
+    if (found) {
+      return found;
+    }
+  }
+  for (const body of blocks) {
+    const found = commandLine(body, false);
+    if (found) {
+      return found;
+    }
+  }
+  return null;
+}
+
+function balancedCallBody(text, startIndex) {
+  let depth = 1;
+  let quote = null;
+  let escaped = false;
+  for (let index = startIndex; index < text.length; index += 1) {
+    const character = text[index];
+    if (quote) {
+      if (escaped) {
+        escaped = false;
+      } else if (character === "\\") {
+        escaped = true;
+      } else if (character === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (character === "'" || character === '"') {
+      quote = character;
+      continue;
+    }
+    if (character === "(") {
+      depth += 1;
+    } else if (character === ")") {
+      depth -= 1;
+      if (depth === 0) {
+        return text.slice(startIndex, index);
+      }
+    }
+  }
+  return null;
+}
+
+function literalSetupMetadata(text) {
+  const source = String(text ?? "");
+  const setupCall = /(?:^|[=(,;:\s])(?:[A-Za-z_]\w*\.)?setup\s*\(/gm;
+  for (const match of source.matchAll(setupCall)) {
+    const before = source.slice(Math.max(0, match.index - 5), match.index);
+    if (/\bdef\s+$/.test(before)) {
+      continue;
+    }
+    const openParen = match.index + match[0].lastIndexOf("(");
+    const body = balancedCallBody(source, openParen + 1);
+    if (body === null) {
+      continue;
+    }
+    const meta = {};
+    const argumentPattern =
+      /(?:^|[,\s(])(name|description)\s*=\s*(?:'((?:\\.|[^'\\])*)'|"((?:\\.|[^"\\])*)"|`((?:\\.|[^`\\])*)`)/g;
+    for (const argument of body.matchAll(argumentPattern)) {
+      const rawValue = argument[2] ?? argument[3] ?? argument[4] ?? "";
+      meta[argument[1]] = rawValue
+        .replace(/\\(['"`\\])/g, "$1")
+        .replace(/\\n/g, "\n")
+        .trim();
+    }
+    if (meta.name && meta.description) {
+      return meta;
+    }
+  }
+  return {};
+}
+
+function readManifest(files, index) {
+  let incomplete = null;
+
+  const skill = firstMatch(files, (path) => lname(path) === "skill.md");
+  if (skill) {
+    const meta = frontmatter(readText(index, skill));
+    if (meta.name && meta.description) {
+      return [true, true, skill];
+    }
+    incomplete ||= skill;
+  }
+
+  const packageJson = firstMatch(files, (path) => lname(path) === "package.json");
+  if (packageJson) {
+    try {
+      const data = JSON.parse(readText(index, packageJson));
+      if (data?.name && data?.description) {
+        return [true, true, packageJson];
+      }
+    } catch {
+      // Malformed JSON remains partial metadata rather than a page error.
+    }
+    incomplete ||= packageJson;
+  }
+
+  for (const candidate of [
+    "pyproject.toml",
+    "cargo.toml",
+    "plugin.json",
+    ".codex-plugin/plugin.json",
+  ]) {
+    const found = firstMatch(files, (path) => path.toLowerCase() === candidate);
+    if (found) {
+      const text = readText(index, found).toLowerCase();
+      const hasName =
+        /["']?name["']?\s*[:=]/.test(text) || /^name\s*=/m.test(text);
+      const hasDescription =
+        /["']?description["']?\s*[:=]/.test(text) ||
+        /^description\s*=/m.test(text);
+      if (hasName && hasDescription) {
+        return [true, true, found];
+      }
+      incomplete ||= found;
+    }
+  }
+
+  const setupCfg = firstMatch(files, (path) => lname(path) === "setup.cfg");
+  if (setupCfg) {
+    const meta = {};
+    let inMetadata = false;
+    for (const rawLine of readText(index, setupCfg).split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith("#") || line.startsWith(";")) {
+        continue;
+      }
+      if (line.startsWith("[") && line.endsWith("]")) {
+        inMetadata = line.slice(1, -1).trim().toLowerCase() === "metadata";
+        continue;
+      }
+      if (inMetadata && line.includes("=")) {
+        const pivot = line.indexOf("=");
+        const key = line.slice(0, pivot).trim().toLowerCase();
+        if (key === "name" || key === "description") {
+          meta[key] = line.slice(pivot + 1).trim();
+        }
+      }
+    }
+    if (meta.name && meta.description) {
+      return [true, true, setupCfg];
+    }
+    incomplete ||= setupCfg;
+  }
+
+  const setupPy = firstMatch(files, (path) => lname(path) === "setup.py");
+  if (setupPy) {
+    const meta = literalSetupMetadata(readText(index, setupPy));
+    if (meta.name && meta.description) {
+      return [true, true, setupPy];
+    }
+    incomplete ||= setupPy;
+  }
+
+  for (const candidate of ["go.mod", "gemfile", "composer.json"]) {
+    const found = firstMatch(files, (path) => lname(path) === candidate);
+    if (found) {
+      incomplete ||= found;
+    }
+  }
+
+  return Boolean(incomplete), false, incomplete ?? "";
+}
+
+function verdictFor(score) {
+  if (score >= 90) {
+    return "Launch-ready surface";
+  }
+  if (score >= 75) {
+    return "Close; proof gaps remain visible";
+  }
+  if (score >= 55) {
+    return "Useful project, weak launch surface";
+  }
+  return "Not ready for a cold visitor";
+}
+
+export function auditRepository({ files, contents, target = "public repository" }) {
+  const normalizedFiles = normalizeFiles(files);
+  const index = contentIndex(contents);
+  const readme = firstMatch(
+    normalizedFiles,
+    (path) => !path.includes("/") && README_NAMES.has(lname(path)),
+  );
+  const readmeText = readText(index, readme);
+  const headings = markdownHeadings(readmeText);
+  const blocks = fencedBlocks(readmeText);
+  const shellBlocks = blocks
+    .filter(([lang]) => SHELL_LANGS.has(lang))
+    .map(([, body]) => body);
+  const signals = [];
+
+  const add = (
+    id,
+    category,
+    label,
+    status,
+    points,
+    maxPoints,
+    evidence,
+    fix,
+  ) => {
+    signals.push({
+      id,
+      category,
+      label,
+      status,
+      points,
+      max_points: maxPoints,
+      evidence,
+      fix,
+    });
+  };
+
+  const paragraph = firstParagraph(readmeText);
+  if (readmeText && readmeText.length >= 300 && paragraph.length >= 40) {
+    add(
+      "readme_overview",
+      "Clarity",
+      SIGNAL_LABELS.readme_overview,
+      "pass",
+      10,
+      10,
+      readme,
+      "",
+    );
+  } else if (readme) {
+    add(
+      "readme_overview",
+      "Clarity",
+      SIGNAL_LABELS.readme_overview,
+      "warn",
+      5,
+      10,
+      readme,
+      "Add a plain-language opening paragraph that names the user, the problem, and the outcome.",
+    );
+  } else {
+    add(
+      "readme_overview",
+      "Clarity",
+      SIGNAL_LABELS.readme_overview,
+      "fail",
+      0,
+      10,
+      "No root README found",
+      "Add a root README with a concise overview and a realistic first-use path.",
+    );
+  }
+
+  if (readme && headings.length >= 3) {
+    add(
+      "readme_structure",
+      "Clarity",
+      SIGNAL_LABELS.readme_structure,
+      "pass",
+      6,
+      6,
+      `${readme}: ${headings.length} headings`,
+      "",
+    );
+  } else if (readme && headings.length >= 2) {
+    add(
+      "readme_structure",
+      "Clarity",
+      SIGNAL_LABELS.readme_structure,
+      "warn",
+      3,
+      6,
+      `${readme}: ${headings.length} headings`,
+      "Use descriptive headings for overview, quickstart, usage, and support.",
+    );
+  } else {
+    add(
+      "readme_structure",
+      "Clarity",
+      SIGNAL_LABELS.readme_structure,
+      "fail",
+      0,
+      6,
+      "Fewer than two Markdown headings",
+      "Break the README into short, plainly named sections.",
+    );
+  }
+
+  const quickHeading = headings.find((heading) =>
+    /quick\s*start|getting started|install|setup|first run/i.test(heading),
+  );
+  if (quickHeading && shellBlocks.length) {
+    add(
+      "quickstart",
+      "First win",
+      SIGNAL_LABELS.quickstart,
+      "pass",
+      8,
+      8,
+      `${readme}: ${quickHeading}`,
+      "",
+    );
+  } else if (quickHeading || shellBlocks.length) {
+    add(
+      "quickstart",
+      "First win",
+      SIGNAL_LABELS.quickstart,
+      "warn",
+      4,
+      8,
+      `${readme}: quickstart heading=${quickHeading ? "yes" : "no"}, shell block=${shellBlocks.length ? "yes" : "no"}`,
+      "Add a Quickstart heading followed by one copy-paste command.",
+    );
+  } else {
+    add(
+      "quickstart",
+      "First win",
+      SIGNAL_LABELS.quickstart,
+      "fail",
+      0,
+      8,
+      readme || "No README",
+      "Show the shortest path from arrival to a first result.",
+    );
+  }
+
+  const runnableCommand = firstRunnableCommand(shellBlocks);
+  const examplesFile = firstMatch(
+    normalizedFiles,
+    (path) =>
+      /^(?:examples|example|samples)\//i.test(path) && !path.endsWith("/"),
+  );
+  if (runnableCommand) {
+    add(
+      "runnable_command",
+      "First win",
+      SIGNAL_LABELS.runnable_command,
+      "pass",
+      8,
+      8,
+      sanitizeEvidence(`${readme}: ${runnableCommand}`, 120),
+      "",
+    );
+  } else if (examplesFile) {
+    add(
+      "runnable_command",
+      "First win",
+      SIGNAL_LABELS.runnable_command,
+      "warn",
+      4,
+      8,
+      examplesFile,
+      "Put the shortest runnable command in the README itself.",
+    );
+  } else {
+    add(
+      "runnable_command",
+      "First win",
+      SIGNAL_LABELS.runnable_command,
+      "fail",
+      0,
+      8,
+      "No shell command found",
+      "Include one minimal command a new user can execute safely.",
+    );
+  }
+
+  const visual =
+    hasNonBadgeVisual(readmeText, normalizedFiles) ||
+    hasDemoUrl(readmeText);
+  const exampleAsset = firstMatch(
+    normalizedFiles,
+    (path) =>
+      /^(?:examples|assets|docs)\//i.test(path) &&
+      /\.(?:png|jpe?g|gif|webp|svg|mp4|webm|html)$/i.test(path),
+  );
+  if (visual) {
+    add(
+      "visible_proof",
+      "Proof",
+      SIGNAL_LABELS.visible_proof,
+      "pass",
+      10,
+      10,
+      readme,
+      "",
+    );
+  } else if (exampleAsset) {
+    add(
+      "visible_proof",
+      "Proof",
+      SIGNAL_LABELS.visible_proof,
+      "warn",
+      5,
+      10,
+      exampleAsset,
+      "Embed a real screenshot or short demo in the README.",
+    );
+  } else {
+    add(
+      "visible_proof",
+      "Proof",
+      SIGNAL_LABELS.visible_proof,
+      "fail",
+      0,
+      10,
+      "No non-badge visual or demo URL detected",
+      "Show the real result with one honest screenshot, GIF, or working demo.",
+    );
+  }
+
+  const testFile = firstMatch(
+    normalizedFiles,
+    (path) =>
+      /^(?:tests\/|\/tests\/)/i.test(path) ||
+      /(?:^|\/)test_/i.test(path) ||
+      /\.test\./i.test(path),
+  );
+  const readmeTests = TEST_COMMAND.test(readmeText);
+  if (testFile || readmeTests) {
+    add(
+      "verification",
+      "Proof",
+      SIGNAL_LABELS.verification,
+      "pass",
+      10,
+      10,
+      testFile || `${readme}: documented test command`,
+      "",
+    );
+  } else {
+    add(
+      "verification",
+      "Proof",
+      SIGNAL_LABELS.verification,
+      "fail",
+      0,
+      10,
+      "No tests or documented test command detected",
+      "Add a small check that proves the main claim, or document how a visitor can verify it.",
+    );
+  }
+
+  const workflows = normalizedFiles.filter(
+    (path) =>
+      path.toLowerCase().startsWith(".github/workflows/") &&
+      /\.(?:ya?ml)$/i.test(path),
+  );
+  const workflowText = workflows
+    .map((path) => readText(index, path))
+    .join("\n");
+  if (
+    workflows.length &&
+    /^\s*(?:-\s*)?run:\s*\S+/m.test(workflowText)
+  ) {
+    add(
+      "ci",
+      "Proof",
+      SIGNAL_LABELS.ci,
+      "pass",
+      8,
+      8,
+      workflows[0],
+      "",
+    );
+  } else if (workflows.length) {
+    add(
+      "ci",
+      "Proof",
+      SIGNAL_LABELS.ci,
+      "warn",
+      4,
+      8,
+      workflows[0],
+      "Add a meaningful test or build step to the workflow.",
+    );
+  } else {
+    add(
+      "ci",
+      "Proof",
+      SIGNAL_LABELS.ci,
+      "fail",
+      0,
+      8,
+      "No GitHub Actions workflow found",
+      "Run tests or a build on pull requests and pushes.",
+    );
+  }
+
+  const licenseFile = firstMatch(normalizedFiles, (path) =>
+    /^(?:license|licence|copying)/i.test(lname(path)),
+  );
+  const kind = licenseFile
+    ? licenseKind(readText(index, licenseFile))
+    : null;
+  if (licenseFile && kind) {
+    add(
+      "license",
+      "Trust",
+      SIGNAL_LABELS.license,
+      "pass",
+      10,
+      10,
+      `${licenseFile} (${kind})`,
+      "",
+    );
+  } else if (licenseFile) {
+    add(
+      "license",
+      "Trust",
+      SIGNAL_LABELS.license,
+      "warn",
+      5,
+      10,
+      licenseFile,
+      "Use a standard OSI-approved license text so users and companies know their rights.",
+    );
+  } else {
+    add(
+      "license",
+      "Trust",
+      SIGNAL_LABELS.license,
+      "fail",
+      0,
+      10,
+      "No license file found",
+      "Add an OSI-approved license that matches your intent.",
+    );
+  }
+
+  const [manifestExists, manifestComplete, manifestPath] = readManifest(
+    normalizedFiles,
+    index,
+  );
+  if (manifestExists && manifestComplete) {
+    add(
+      "metadata",
+      "Clarity",
+      SIGNAL_LABELS.metadata,
+      "pass",
+      8,
+      8,
+      manifestPath,
+      "",
+    );
+  } else if (manifestExists) {
+    add(
+      "metadata",
+      "Clarity",
+      SIGNAL_LABELS.metadata,
+      "warn",
+      4,
+      8,
+      manifestPath,
+      "Give the project a clear package/skill name and one-sentence description.",
+    );
+  } else {
+    add(
+      "metadata",
+      "Clarity",
+      SIGNAL_LABELS.metadata,
+      "fail",
+      0,
+      8,
+      "No supported manifest or SKILL.md frontmatter found",
+      "Add standard metadata that a catalog or package manager can read.",
+    );
+  }
+
+  const contribFile = firstMatch(normalizedFiles, (path) =>
+    /^contributing/i.test(lname(path)),
+  );
+  const contribSection = headings.some((heading) =>
+    /contribut/i.test(heading),
+  );
+  if (contribFile || contribSection) {
+    add(
+      "contribution",
+      "Trust",
+      SIGNAL_LABELS.contribution,
+      "pass",
+      6,
+      6,
+      contribFile || `${readme}: Contributing section`,
+      "",
+    );
+  } else {
+    add(
+      "contribution",
+      "Trust",
+      SIGNAL_LABELS.contribution,
+      "fail",
+      0,
+      6,
+      "No CONTRIBUTING file or README section found",
+      "Explain how to report bugs, propose changes, and run checks.",
+    );
+  }
+
+  const supportFile = firstMatch(normalizedFiles, (path) =>
+    /^(?:security|support)/i.test(lname(path)),
+  );
+  const issueTemplate = firstMatch(normalizedFiles, (path) =>
+    /^\.github\/issue_template\//i.test(path),
+  );
+  const supportSection = headings.some((heading) =>
+    /security|support|help|faq|getting help/i.test(heading),
+  );
+  const supportEvidence =
+    supportFile ||
+    issueTemplate ||
+    (supportSection ? `${readme}: support/security section` : "");
+  if (supportEvidence) {
+    add(
+      "support",
+      "Trust",
+      SIGNAL_LABELS.support,
+      "pass",
+      6,
+      6,
+      supportEvidence,
+      "",
+    );
+  } else {
+    add(
+      "support",
+      "Trust",
+      SIGNAL_LABELS.support,
+      "fail",
+      0,
+      6,
+      "No support, security, FAQ, or issue-template route found",
+      "Tell users where to ask for help and how to report security issues privately.",
+    );
+  }
+
+  const changelog = firstMatch(normalizedFiles, (path) =>
+    /^(?:changelog|releases)/i.test(lname(path)),
+  );
+  if (changelog) {
+    add(
+      "release",
+      "Trust",
+      SIGNAL_LABELS.release,
+      "pass",
+      5,
+      5,
+      changelog,
+      "",
+    );
+  } else {
+    add(
+      "release",
+      "Trust",
+      SIGNAL_LABELS.release,
+      "fail",
+      0,
+      5,
+      "No changelog or releases file detected",
+      "Add a CHANGELOG or RELEASES file with what changed. This browser preview cannot inspect git tags.",
+    );
+  }
+
+  const hasGitignore = normalizedFiles.includes(".gitignore");
+  const hasEditorconfig = normalizedFiles.includes(".editorconfig");
+  if (hasGitignore && hasEditorconfig) {
+    add(
+      "hygiene",
+      "Trust",
+      SIGNAL_LABELS.hygiene,
+      "pass",
+      5,
+      5,
+      ".gitignore, .editorconfig",
+      "",
+    );
+  } else if (hasGitignore || hasEditorconfig) {
+    const found = hasGitignore ? ".gitignore" : ".editorconfig";
+    add(
+      "hygiene",
+      "Trust",
+      SIGNAL_LABELS.hygiene,
+      "warn",
+      2,
+      5,
+      found,
+      "Add both .gitignore and .editorconfig for predictable contributions.",
+    );
+  } else {
+    add(
+      "hygiene",
+      "Trust",
+      SIGNAL_LABELS.hygiene,
+      "fail",
+      0,
+      5,
+      "No .gitignore or .editorconfig found",
+      "Add .gitignore and .editorconfig to prevent accidental artifacts and style drift.",
+    );
+  }
+
+  const score = signals.reduce((sum, signal) => sum + signal.points, 0);
+  return {
+    tool: "shipskeptic-browser-preview",
+    version: VERSION,
+    target,
+    score,
+    max_score: 100,
+    verdict: verdictFor(score),
+    counts: {
+      pass: signals.filter((signal) => signal.status === "pass").length,
+      warn: signals.filter((signal) => signal.status === "warn").length,
+      fail: signals.filter((signal) => signal.status === "fail").length,
+    },
+    signals,
+  };
+}
+
+export function prioritizedFixes(report) {
+  return report.signals
+    .filter((signal) => signal.status !== "pass")
+    .map((signal, index) => ({
+      ...signal,
+      lost_points: signal.max_points - signal.points,
+      index,
+    }))
+    .sort(
+      (left, right) =>
+        right.lost_points - left.lost_points || left.index - right.index,
+    );
+}
+
+function escapeMarkdownCell(value) {
+  return String(value ?? "")
+    .replace(/\\/g, "\\\\")
+    .replace(/\|/g, "\\|")
+    .replace(/\r?\n/g, " ");
+}
+
+export function toMarkdown(report) {
+  const rows = report.signals
+    .map(
+      (signal) =>
+        `| ${escapeMarkdownCell(signal.label)} | ${signal.status} | ${signal.points}/${signal.max_points} | ${escapeMarkdownCell(signal.evidence)} | ${escapeMarkdownCell(signal.fix || "-")} |`,
+    )
+    .join("\n");
+  const fixes = prioritizedFixes(report);
+  const fixSection = fixes.length
+    ? fixes
+        .map(
+          (signal, index) =>
+            `${index + 1}. **${signal.label}** (${signal.status}, ${signal.points}/${signal.max_points}): ${signal.fix}`,
+        )
+        .join("\n")
+    : "No mechanical gaps were detected. Treat the score as a lead for human review, not proof that the project or its claims are correct.";
+
+  return `# ShipSkeptic browser preflight
+
+**Repository:** ${report.target}  
+**Mechanical score:** **${report.score}/${report.max_score}** - ${report.verdict}  
+**Signals:** ${report.counts.pass} pass, ${report.counts.warn} warn, ${report.counts.fail} fail
+
+> Browser preview: read-only against public GitHub files. No target repository code was executed. Anonymous GitHub API limits apply.
+
+| Signal | Status | Points | Evidence | Next fix |
+| --- | --- | ---: | --- | --- |
+${rows}
+
+## Highest-leverage fixes
+
+${fixSection}
+
+## Limits and transparency
+
+- This is a launch-surface signal, not a judgment of product quality, truthfulness, or product-market fit.
+- The browser preview cannot inspect local git tags, so tag-only releases may be undercounted.
+- ShipSkeptic includes disclosed AI-assisted development and review. The score does not depend on hiding that assistance.
+`;
+}

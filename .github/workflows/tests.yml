@@ -53,3 +53,13 @@ jobs:
         run: |
           test "$SCORE" = "100"
           test "$VERDICT" = "Launch-ready surface"
+
+  browser-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Browser preview unit tests
+        run: node --test tests/site.test.mjs

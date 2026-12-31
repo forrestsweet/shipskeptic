@@ -61,6 +61,10 @@ python3 scripts/preflight.py /path/to/repo
 For machine-readable evidence, add `--json`. The script is read-only, needs only
 Python 3.9+, and scans no network resources. If Python is unavailable, read
 [references/rubric.md](references/rubric.md) and perform the checks by hand.
+For a quick public-repository preview in a browser, open
+<https://forrestsweet.github.io/shipskeptic/>. Browser results cannot inspect
+local git tags or private files, so use the local scanner when those signals
+matter.
 
 The score is a **surface readiness signal**, not a verdict on product quality.
 Treat evidence paths as leads to inspect, not as automatic passes.

@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      name="description"
+      content="A read-only browser preflight for visible launch signals in public GitHub repositories."
+    />
+    <title>ShipSkeptic - Repository launch preflight</title>
+    <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="./styles.css" />
+    <script type="module" src="./app.js"></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <header class="topbar">
+      <div class="topbar-inner">
+        <a class="brand" href="./" aria-label="ShipSkeptic home">
+          <span class="brand-mark" aria-hidden="true">S/</span>
+          <span>ShipSkeptic</span>
+        </a>
+        <span class="topbar-label">Read-only browser preflight</span>
+      </div>
+    </header>
+
+    <main id="main">
+      <section class="tool-band" aria-labelledby="page-title">
+        <div class="container">
+          <div class="eyebrow-row">
+            <span class="eyebrow">Public repository analysis</span>
+            <span class="disclosure">AI-assisted, with disclosure</span>
+          </div>
+          <h1 id="page-title">Repository launch preflight</h1>
+          <p class="lede">
+            Check the visible evidence a cold visitor sees before deciding
+            whether a project is ready to share.
+          </p>
+
+          <form id="repository-form" class="repository-form" novalidate>
+            <label for="repository-input">Public GitHub repository</label>
+            <div class="input-row">
+              <input
+                id="repository-input"
+                name="repository"
+                type="text"
+                inputmode="url"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="owner/repository or GitHub URL"
+                aria-describedby="repository-help"
+              />
+              <button id="analyze-button" type="submit">Analyze</button>
+            </div>
+            <div class="form-help" id="repository-help">
+              <span
+                >Example:
+                <button
+                  class="example-button"
+                  type="button"
+                  data-repo-example="forrestsweet/shipskeptic"
+                >
+                  forrestsweet/shipskeptic
+                </button></span
+              >
+              <span>Anonymous GitHub API: 60 requests/hour.</span>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <div class="container state-container">
+        <section id="welcome-state" class="welcome-state" aria-labelledby="surface-title">
+          <div class="welcome-copy">
+            <h2 id="surface-title">Scoring surface</h2>
+            <p>
+              The browser preview checks 13 deterministic launch-surface
+              signals. It reads public files as text and never executes code
+              from the target repository.
+            </p>
+          </div>
+          <div class="rubric-columns" aria-label="Scored signal categories">
+            <div class="rubric-group">
+              <h3>Clarity and first use</h3>
+              <ul>
+                <li><span>README with overview</span><strong>10</strong></li>
+                <li><span>Scannable README</span><strong>6</strong></li>
+                <li><span>Quickstart with command</span><strong>8</strong></li>
+                <li><span>Copy-paste command</span><strong>8</strong></li>
+                <li><span>Project metadata</span><strong>8</strong></li>
+              </ul>
+            </div>
+            <div class="rubric-group">
+              <h3>Proof and verification</h3>
+              <ul>
+                <li><span>Product visual or live demo</span><strong>10</strong></li>
+                <li><span>Verification path</span><strong>10</strong></li>
+                <li><span>CI workflow</span><strong>8</strong></li>
+              </ul>
+            </div>
+            <div class="rubric-group">
+              <h3>Trust and stewardship</h3>
+              <ul>
+                <li><span>Recognized license</span><strong>10</strong></li>
+                <li><span>Contribution path</span><strong>6</strong></li>
+                <li><span>Support and security route</span><strong>6</strong></li>
+                <li><span>Release evidence</span><strong>5</strong></li>
+                <li><span>Repository hygiene</span><strong>5</strong></li>
+              </ul>
+            </div>
+          </div>
+        </section>
+
+        <section
+          id="loading-state"
+          class="loading-state"
+          role="status"
+          aria-live="polite"
+          hidden
+        >
+          <div class="loading-head">
+            <span class="loading-dot" aria-hidden="true"></span>
+            <span id="loading-message">Fetching repository metadata...</span>
+          </div>
+          <div class="loading-meter" aria-hidden="true"><span></span></div>
+          <p>Only public files are read. The browser never executes target code.</p>
+        </section>
+
+        <section id="error-state" class="error-state" role="alert" hidden>
+          <span class="error-mark" aria-hidden="true">!</span>
+          <div>
+            <h2 id="error-title">Could not analyze repository</h2>
+            <p id="error-message"></p>
+          </div>
+        </section>
+
+        <section id="results-state" aria-labelledby="result-verdict" hidden>
+          <div class="result-band">
+            <div class="score-block" aria-label="Mechanical score">
+              <span id="result-score" class="score-number">0</span>
+              <span class="score-max">/100</span>
+            </div>
+            <div class="result-copy">
+              <div class="result-target-line">
+                <span id="result-target"></span>
+                <span class="result-mode">Browser preview</span>
+              </div>
+              <h2 id="result-verdict"></h2>
+              <p id="result-meta"></p>
+              <div id="result-counts" class="result-counts"></div>
+            </div>
+            <div class="result-actions">
+              <button id="copy-report" class="secondary-button" type="button">
+                Copy Markdown
+              </button>
+              <button id="copy-link" class="secondary-button" type="button">
+                Copy link
+              </button>
+            </div>
+          </div>
+
+          <div id="warnings-block" class="warnings-block" hidden>
+            <strong>Preview notes</strong>
+            <ul id="warning-list"></ul>
+          </div>
+
+          <div class="results-grid">
+            <section class="signals-section" aria-labelledby="signals-title">
+              <div class="section-heading">
+                <h2 id="signals-title">13 checks</h2>
+                <p>
+                  Evidence first. A high score does not prove quality,
+                  truthfulness, or a working first run.
+                </p>
+              </div>
+              <ol id="signal-list" class="signal-list"></ol>
+            </section>
+
+            <aside class="priority-panel" aria-labelledby="priority-title">
+              <h2 id="priority-title">Fix first</h2>
+              <p>Ordered by the points currently left on the table.</p>
+              <ol id="priority-list" class="priority-list"></ol>
+            </aside>
+          </div>
+        </section>
+      </div>
+
+      <section class="limits-band" aria-labelledby="limits-title">
+        <div class="container">
+          <details>
+            <summary id="limits-title">Browser preview limits and method</summary>
+            <div class="limits-grid">
+              <div>
+                <h2>What it can see</h2>
+                <p>
+                  Public repository metadata, the default-branch file list, and
+                  selected text files fetched from GitHub. Files are treated as
+                  inert text; links, scripts, and commands in them are never
+                  run.
+                </p>
+              </div>
+              <div>
+                <h2>What it cannot see</h2>
+                <p>
+                  Local git tags, private repositories, file history, runtime
+                  behavior, service availability, or whether a claim is true.
+                  Tag-only releases may be undercounted.
+                </p>
+              </div>
+              <div>
+                <h2>What the score means</h2>
+                <p>
+                  It is the sum of 13 visible launch-surface signals out of 100.
+                  Use it as a review lead, not an endorsement or product-quality
+                  verdict.
+                </p>
+              </div>
+              <div>
+                <h2>Transparency</h2>
+                <p>
+                  ShipSkeptic includes AI-assisted development and review. That
+                  assistance is disclosed in its public documentation and does
+                  not depend on being mistaken for independent human
+                  endorsement.
+                </p>
+              </div>
+            </div>
+          </details>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <div class="container footer-inner">
+        <span>ShipSkeptic browser preview</span>
+        <span>Read-only · no target code executed · AI assistance disclosed</span>
+        <a
+          href="https://github.com/forrestsweet/shipskeptic"
+          target="_blank"
+          rel="noopener noreferrer"
+          >Source and MIT license</a
+        >
+      </div>
+    </footer>
+  </body>
+</html>

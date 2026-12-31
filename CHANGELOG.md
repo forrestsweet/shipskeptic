@@ -2,6 +2,20 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.3.0 - 2026-12-31
+
+- Added a browser preview that audits public GitHub repositories against the
+  same 13 launch-surface checks.
+- Added a read-only GitHub API client for public metadata, default-branch
+  trees, and selected text files, with timeout and error handling.
+- Added shareable `?repo=owner/repository` results, Markdown report copy,
+  mobile layouts, and clear browser-mode limitations.
+- Added 15 dependency-free Node tests covering scoring, parsing, API failures,
+  truncation, and timeouts.
+- Expanded CI to run both the Python and browser test suites.
+- Added explicit public disclosure that AI tools assisted development and
+  review.
+
 ## 0.2.1 - 2026-12-31
 
 - Added read-only metadata detection for standard `setup.cfg` and `setup.py`
