@@ -137,20 +137,24 @@ An incomplete root manifest remains partial credit and does not override a
 complete standard root manifest. Nested metadata files are ignored unless they
 are an explicit `.codex-plugin/plugin.json` path.
 
-Read the full [rubric](references/rubric.md) for partial-credit rules and the
-P0/P1/P2 interpretation used by a reviewer.
+Read the full [rubric](skills/shipskeptic/references/rubric.md) for
+partial-credit rules and the P0/P1/P2 interpretation used by a reviewer.
 
 ## Use it as an agent skill
 
-This repository is structured as a portable Agent Skill: `SKILL.md` is at the
-root, the deterministic helper lives in `scripts/`, and the review instructions
-live in `references/`.
+The installable package is in `skills/shipskeptic/`. Its `SKILL.md`, deterministic
+helper under `scripts/`, and review references are self-contained so an agent
+can install that folder on its own. The root `SKILL.md` and
+`scripts/preflight.py` remain compatibility entry points for existing links and
+commands.
 
-Clone it into the skills directory used by your agent. For Codex:
+Clone the repository and copy the packaged skill into the skills directory used
+by your agent. For Codex:
 
 ```bash
 mkdir -p ~/.codex/skills
-git clone https://github.com/forrestsweet/shipskeptic.git ~/.codex/skills/shipskeptic
+git clone --depth 1 https://github.com/forrestsweet/shipskeptic.git /tmp/shipskeptic-src
+cp -r /tmp/shipskeptic-src/skills/shipskeptic ~/.codex/skills/shipskeptic
 ```
 
 Then ask the agent to review a repository with ShipSkeptic. The workflow is:

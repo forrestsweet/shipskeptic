@@ -2,6 +2,14 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.4.1 - 2026-12-31
+
+- Packaged the installable Agent Skill in `skills/shipskeptic/` with its
+  references and deterministic preflight helper in one self-contained folder.
+- Kept root `SKILL.md` and `scripts/preflight.py` as compatibility entry points
+  for existing links and commands.
+- Expanded verification to 42 Python tests and 31 dependency-free Node tests.
+
 ## 0.4.0 - 2026-12-31
 
 - Recognized ISC, AGPL, LGPL, EPL, Boost Software License, Artistic, and Zlib

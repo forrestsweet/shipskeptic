@@ -10,7 +10,8 @@ from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS = ROOT / "scripts"
+SKILL = ROOT / "skills" / "shipskeptic"
+SCRIPTS = SKILL / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 import preflight  # noqa: E402
@@ -735,6 +736,27 @@ class CliTests(unittest.TestCase):
         payload = json.loads(result.stdout)
         self.assertEqual(payload["score"], 100)
         self.assertEqual(payload["max_score"], 100)
+
+    def test_root_entrypoint_reaches_packaged_cli(self) -> None:
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "preflight.py"), "--help"],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("usage:", result.stdout.lower())
+
+    def test_packaged_skill_contains_its_referenced_assets(self) -> None:
+        for relative in (
+            "SKILL.md",
+            "scripts/preflight.py",
+            "references/rubric.md",
+            "references/output-template.md",
+            "references/launch-plan.md",
+        ):
+            self.assertTrue((SKILL / relative).is_file(), relative)
 
     def test_min_score_controls_exit_status(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
