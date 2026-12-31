@@ -2,6 +2,22 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.4.17 - 2027-01-01
+
+- Gated only tests that require POSIX root-anchored reads on unsupported
+  hosts, while keeping parser, redaction, CLI validation, and fail-closed tests
+  enabled.
+- Added Windows Python 3.13 to CI for the platform-independent test suite and
+  native fail-closed checks, skipped the scanner self-check on hosts where the
+  documented manual rubric applies, and expanded verification to 150 Python
+  tests and 91 dependency-free Node tests.
+- Validated required GitHub summary and output environment variables before
+  scanning so CLI configuration errors remain actionable on every platform.
+- Kept the bundled skill's verification instructions concise and
+  implementation-independent.
+- Prepared with Codex/OpenAI assistance, with changes reviewed and verified
+  before release.
+
 ## 0.4.16 - 2027-01-01
 
 - Aligned the local Python scanner and browser analyzer across credential
