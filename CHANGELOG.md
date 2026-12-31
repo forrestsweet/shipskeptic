@@ -2,6 +2,14 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.2.0 - 2026-12-31
+
+- Added a composite GitHub Action with configurable repository path and
+  minimum score.
+- Added `--github-summary` for Markdown job summaries and `--github-output`
+  for reusable `score` and `verdict` outputs.
+- Added runner-file tests, input bounds validation, and a workflow smoke test.
+
 ## 0.1.1 - 2026-12-31
 
 - Fixed continuous integration for Python 3.9 by pinning that job to

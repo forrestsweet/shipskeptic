@@ -35,3 +35,21 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: Self preflight
         run: python scripts/preflight.py . --min-score 95
+
+  action-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run local ShipSkeptic action
+        id: preflight
+        uses: ./
+        with:
+          path: "."
+          min-score: 95
+      - name: Verify action outputs
+        env:
+          SCORE: ${{ steps.preflight.outputs.score }}
+          VERDICT: ${{ steps.preflight.outputs.verdict }}
+        run: |
+          test "$SCORE" = "100"
+          test "$VERDICT" = "Launch-ready surface"

@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 
-VERSION = "0.1.1"
+VERSION = "0.2.0"
 MAX_TEXT_BYTES = 512_000
 SKIP_DIRS = {
     ".git",
@@ -552,21 +552,61 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser.add_argument("path", nargs="?", default=".", help="repository root (default: current directory)")
     parser.add_argument("--json", action="store_true", help="emit machine-readable JSON")
     parser.add_argument("--min-score", type=int, default=0, metavar="N", help="exit 1 when the score is below N")
+    parser.add_argument(
+        "--github-summary",
+        action="store_true",
+        help="append the Markdown report to the path in GITHUB_STEP_SUMMARY",
+    )
+    parser.add_argument(
+        "--github-output",
+        action="store_true",
+        help="write score and verdict outputs to the path in GITHUB_OUTPUT",
+    )
     parser.add_argument("--version", action="version", version=f"%(prog)s {VERSION}")
     return parser.parse_args(argv)
 
 
+def write_github_metadata(report: dict, summary: bool, output: bool) -> Optional[str]:
+    if summary:
+        summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+        if not summary_path:
+            return "--github-summary requires GITHUB_STEP_SUMMARY"
+        try:
+            with open(summary_path, "a", encoding="utf-8") as handle:
+                handle.write(to_markdown({**report, "target": "."}))
+        except OSError as error:
+            return f"cannot write GitHub step summary: {error}"
+    if output:
+        output_path = os.environ.get("GITHUB_OUTPUT")
+        if not output_path:
+            return "--github-output requires GITHUB_OUTPUT"
+        try:
+            with open(output_path, "a", encoding="utf-8") as handle:
+                handle.write(f"score={report['score']}\nverdict={report['verdict']}\n")
+        except OSError as error:
+            return f"cannot write GitHub output: {error}"
+    return None
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     args = parse_args(argv)
+    if args.min_score < 0 or args.min_score > 100:
+        print("error: --min-score must be between 0 and 100", file=sys.stderr)
+        return 2
     root = Path(args.path).expanduser().resolve()
     if not root.is_dir():
         print(f"error: not a directory: {root}", file=sys.stderr)
         return 2
     report = scan(root)
+    integration_error = write_github_metadata(report, args.github_summary, args.github_output)
+    if integration_error:
+        print(f"error: {integration_error}", file=sys.stderr)
+        return 2
+    visible_report = {**report, "target": "."} if args.github_summary else report
     if args.json:
-        print(json.dumps(report, indent=2, ensure_ascii=True))
+        print(json.dumps(visible_report, indent=2, ensure_ascii=True))
     else:
-        print(to_markdown(report), end="")
+        print(to_markdown(visible_report), end="")
     if args.min_score and report["score"] < args.min_score:
         return 1
     return 0

@@ -1,0 +1,41 @@
+name: ShipSkeptic Preflight
+description: Read-only launch-surface preflight with a Markdown job summary
+author: forrestsweet
+
+inputs:
+  path:
+    description: Repository directory to inspect
+    required: false
+    default: "."
+  min-score:
+    description: Minimum score from 0 to 100
+    required: false
+    default: "90"
+
+outputs:
+  score:
+    description: Measured launch-surface score from 0 to 100
+    value: ${{ steps.scan.outputs.score }}
+  verdict:
+    description: Human-readable verdict for the measured score
+    value: ${{ steps.scan.outputs.verdict }}
+
+runs:
+  using: composite
+  steps:
+    - name: Run ShipSkeptic
+      id: scan
+      shell: bash
+      env:
+        SHIPSKEPTIC_PATH: ${{ inputs.path }}
+        SHIPSKEPTIC_MIN_SCORE: ${{ inputs.min-score }}
+      run: |
+        python3 "$GITHUB_ACTION_PATH/scripts/preflight.py" \
+          "$SHIPSKEPTIC_PATH" \
+          --min-score "$SHIPSKEPTIC_MIN_SCORE" \
+          --github-summary \
+          --github-output
+
+branding:
+  icon: check-circle
+  color: blue

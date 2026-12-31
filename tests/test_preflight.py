@@ -246,12 +246,13 @@ class HelperTests(unittest.TestCase):
 
 
 class CliTests(unittest.TestCase):
-    def run_cli(self, *arguments: str) -> subprocess.CompletedProcess:
+    def run_cli(self, *arguments: str, env=None) -> subprocess.CompletedProcess:
         return subprocess.run(
             [sys.executable, str(SCRIPTS / "preflight.py"), *arguments],
             check=False,
             capture_output=True,
             text=True,
+            env=env,
         )
 
     def test_json_output_is_valid(self) -> None:
@@ -282,6 +283,54 @@ class CliTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 2)
         self.assertIn("not a directory", result.stderr)
+
+    def test_min_score_must_be_between_zero_and_one_hundred(self) -> None:
+        negative = self.run_cli(".", "--min-score", "-1")
+        too_high = self.run_cli(".", "--min-score", "101")
+
+        self.assertEqual(negative.returncode, 2)
+        self.assertEqual(too_high.returncode, 2)
+        self.assertIn("between 0 and 100", too_high.stderr)
+
+    def test_github_summary_and_outputs_use_runner_files(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "fixture"
+            root.mkdir()
+            make_complete_repo(root)
+            summary = Path(directory) / "summary.md"
+            output = Path(directory) / "output.txt"
+            env = os.environ.copy()
+            env["GITHUB_STEP_SUMMARY"] = str(summary)
+            env["GITHUB_OUTPUT"] = str(output)
+            result = self.run_cli(
+                str(root),
+                "--min-score",
+                "100",
+                "--github-summary",
+                "--github-output",
+                env=env,
+            )
+            summary_text = summary.read_text(encoding="utf-8")
+            output_text = output.read_text(encoding="utf-8")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("**Mechanical score:** **100/100**", summary_text)
+        self.assertIn("**Target:** `.`", summary_text)
+        self.assertNotIn(str(root), summary_text)
+        self.assertNotIn(str(root), result.stdout)
+        self.assertEqual(output_text, "score=100\nverdict=Launch-ready surface\n")
+
+    def test_github_flags_require_runner_environment(self) -> None:
+        env = os.environ.copy()
+        env.pop("GITHUB_STEP_SUMMARY", None)
+        env.pop("GITHUB_OUTPUT", None)
+        summary = self.run_cli(".", "--github-summary", env=env)
+        output = self.run_cli(".", "--github-output", env=env)
+
+        self.assertEqual(summary.returncode, 2)
+        self.assertEqual(output.returncode, 2)
+        self.assertIn("requires GITHUB_STEP_SUMMARY", summary.stderr)
+        self.assertIn("requires GITHUB_OUTPUT", output.stderr)
 
 
 if __name__ == "__main__":

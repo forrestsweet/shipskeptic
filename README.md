@@ -50,6 +50,44 @@ Run the project's own verification:
 python3 -m unittest discover -s tests -v
 ```
 
+## Use as a GitHub Action
+
+Run the read-only preflight on a pull request and publish its result to the
+workflow job summary:
+
+```yaml
+name: launch-preflight
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: shipskeptic
+        uses: forrestsweet/shipskeptic@v0.2.0
+        with:
+          path: "."
+          min-score: 90
+      - name: Show the measured score
+        env:
+          SCORE: ${{ steps.shipskeptic.outputs.score }}
+          VERDICT: ${{ steps.shipskeptic.outputs.verdict }}
+        run: |
+          printf 'ShipSkeptic: %s/100 - %s\n' "$SCORE" "$VERDICT"
+```
+
+The action has two inputs: `path` (default `.`) and `min-score` (default `90`).
+It exposes `score` and `verdict` outputs. The Markdown report is written to
+`$GITHUB_STEP_SUMMARY`; the action never writes to the checked-out repository
+or needs network access.
+
 ## What it checks
 
 The score sums 13 deterministic checks for a maximum of 100 points:
