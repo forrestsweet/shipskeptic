@@ -2,6 +2,24 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.4.9 - 2026-12-31
+
+- Hardened Python and browser credential redaction for prefixed environment
+  names, ordinary POSIX and ANSI-C quoting, PowerShell/backtick ambiguity,
+  process substitutions, quoted command separators, and pipelines feeding
+  Docker or Podman `--password-stdin`.
+- Redacted README command evidence before adding the filename prefix, replaced
+  quickstart heading regex parsing with a linear scanner, and fixed the inner
+  TOML cursor so empty fields cannot stall a manifest scan.
+- Excluded badge assets from live-demo detection using parsed host and path
+  components, and required word boundaries for support and security headings.
+- Removed unanchored file-read fallbacks: the local Python scanner now fails
+  closed for content and anchored directory walks when `dir_fd`, `O_DIRECTORY`,
+  or `O_NOFOLLOW` guarantees are unavailable.
+- Skipped file-symlink fixtures on Windows, where creating symlinks requires
+  elevated privileges or Developer Mode.
+- Expanded verification to 81 Python tests and 61 dependency-free Node tests.
+
 ## 0.4.8 - 2026-12-31
 
 - Hardened credential redaction in Python and browser evidence for

@@ -65,8 +65,8 @@ python3 -m unittest discover -s tests -v
 node --test tests/site.test.mjs
 ```
 
-The 74-test Python suite covers the local scanner, CLI, GitHub Action,
-redaction, and fixtures. The 56-test Node suite covers the browser audit
+The 81-test Python suite covers the local scanner, CLI, GitHub Action,
+redaction, and fixtures. The 61-test Node suite covers the browser audit
 engine and GitHub API client with mocked responses; it needs Node.js 20 or
 newer and no packages.
 
@@ -91,7 +91,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: shipskeptic
-        uses: forrestsweet/shipskeptic@v0.4.8
+        uses: forrestsweet/shipskeptic@v0.4.9
         with:
           path: "."
           min-score: 90
@@ -207,6 +207,11 @@ Both modes are read-only and treat repository contents as untrusted text:
 - The local Python scanner makes no network requests. It reads local files
   without importing or executing target code, ignores symbolic links while
   collecting files, and reads at most 512 KB from each relevant text file.
+- Local file contents are read only through root-anchored directory handles
+  with `O_DIRECTORY` and `O_NOFOLLOW`. On platforms without those guarantees,
+  the Python scanner fails closed: target file contents are not read, and
+  evidence-dependent checks remain unverified. The browser preview remains
+  available when its public-API workflow is appropriate.
 - The browser preview fetches public repository metadata, the default-branch
   tree, and selected text files from `api.github.com` and
   `raw.githubusercontent.com`. It sends no repository credentials and never

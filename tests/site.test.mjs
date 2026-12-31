@@ -199,6 +199,70 @@ test("evidence redaction handles authorization and auth assignments", () => {
   assert.match(output, /--author Alice/);
 });
 
+test("evidence redaction handles prefixed environment names", () => {
+  const values = [
+    "database-secret",
+    "github-secret",
+    "stripe-secret",
+    "aws-secret",
+  ];
+  const output = sanitizeEvidence(
+    "export DATABASE_PASSWORD=database-secret " +
+      "GITHUB_TOKEN=github-secret " +
+      "STRIPE_API_KEY=stripe-secret " +
+      "AWS_SECRET_ACCESS_KEY=aws-secret --author Alice",
+    500,
+  );
+
+  for (const value of values) {
+    assert.doesNotMatch(output, new RegExp(value));
+  }
+  assert.ok(output.match(/\[REDACTED\]/g).length >= values.length);
+  assert.match(output, /--author Alice/);
+});
+
+test("evidence redaction respects shell quote dialects", () => {
+  const cases = [
+    [
+      "curl --password='prefix\\''sensitive suffix' https://example.test",
+      ["prefix", "sensitive suffix"],
+    ],
+    [
+      "curl -u 'alice:head;tail-value' https://example.invalid",
+      ["alice:head", "tail-value"],
+    ],
+    [
+      "python3 demo.py --token=$'ansi\\'quoted-secret' --check",
+      ["ansi", "quoted-secret"],
+    ],
+  ];
+
+  for (const [command, secrets] of cases) {
+    const output = sanitizeEvidence(command, 500);
+    for (const secret of secrets) {
+      assert.doesNotMatch(output, new RegExp(secret));
+    }
+    assert.match(output, /\[REDACTED\]/);
+  }
+});
+
+test("ambiguous backticks and process substitutions fail closed", () => {
+  const powershell = sanitizeEvidence(
+    'python3 demo.py --password "prefix`" inner`" suffix-secret" --verbose',
+    500,
+  );
+  assert.doesNotMatch(powershell, /prefix|suffix-secret/);
+  assert.equal((powershell.match(/\[REDACTED\]/g) ?? []).length, 1);
+
+  const processSubstitution = sanitizeEvidence(
+    "python3 demo.py --private-key=<(printf 'opaque-private-key') --check",
+    500,
+  );
+  assert.doesNotMatch(processSubstitution, /opaque-private-key/);
+  assert.match(processSubstitution, /--private-key=\[REDACTED\]/);
+  assert.match(processSubstitution, /--check/);
+});
+
 test("evidence redaction handles quoted and space-separated credentials", () => {
   const values = [
     "quoted-password-value",
@@ -301,6 +365,21 @@ test("docker and podman login passwords are redacted", () => {
     sanitizeEvidence("docker run -p 8080:80 example/image", 500),
     "docker run -p 8080:80 example/image",
   );
+});
+
+test("password-stdin redacts connected pipeline input only", () => {
+  const output = sanitizeEvidence(
+    "echo 'password-value' | cat | docker login --username alice " +
+      "--password-stdin; echo safe-tail",
+    500,
+  );
+
+  assert.doesNotMatch(output, /password-value/);
+  assert.equal(
+    output,
+    "[REDACTED] | [REDACTED] | [REDACTED]; echo safe-tail",
+  );
+  assert.doesNotMatch(output, /password-value|cat/);
 });
 
 test("sensitive HTTP headers redact remaining command text", () => {
@@ -460,12 +539,19 @@ test("heading parsing and demo URL detection handle hostile and short inputs", (
   });
   const visual = report.signals.find((signal) => signal.id === "visible_proof");
   assert.equal(visual.status, "pass");
+
+  const quickstart = auditRepository({
+    files: ["README.md"],
+    contents: { "README.md": noisy },
+  }).signals.find((signal) => signal.id === "quickstart");
+  assert.equal(quickstart.status, "fail");
 });
 
 test("demo URL detection rejects badges, status links, and partial demo terms", () => {
   for (const rejected of [
     "https://img.shields.io/badge/demo-live-green",
-    "https://github.com/owner/repo/actions/workflows/ci.yml/badge.svg",
+    "https://github.com/acme/demo/actions/workflows/ci.yml/badge.svg",
+    "https://example.com/demo/badge.svg",
     "https://example.com/demographic-report",
     "https://example.com/demolition",
     "https://demonstration.example/path",
@@ -925,7 +1011,38 @@ test("source file names starting with Security do not satisfy support evidence",
   assert.equal(support.points, 0);
 });
 
+test("support headings use word boundaries", () => {
+  for (const [title, expected] of [
+    ["Supported Python versions", "fail"],
+    ["Helpers", "fail"],
+    ["Support", "pass"],
+    ["FAQs", "pass"],
+    ["Security", "pass"],
+  ]) {
+    const report = auditRepository({
+      files: ["README.md"],
+      contents: {
+        "README.md": `# ${title}\n\nA project README with a clearly named section.\n`,
+      },
+    });
+    const support = report.signals.find((signal) => signal.id === "support");
+    assert.equal(support.status, expected, title);
+  }
+});
+
 test("TOML metadata requires accepted sections and deep JSON does not crash", () => {
+  const emptyDescription = auditRepository({
+    files: ["pyproject.toml"],
+    contents: {
+      "pyproject.toml":
+        '[project]\nname = "sample"\ndescription = ""\n',
+    },
+  });
+  assert.equal(
+    emptyDescription.signals.find((signal) => signal.id === "metadata").status,
+    "warn",
+  );
+
   const scoped = auditRepository({
     files: ["pyproject.toml"],
     contents: {
@@ -1255,7 +1372,7 @@ test("the public site exposes canonical, social, and crawler metadata", () => {
   assert.equal(application["@type"], "SoftwareApplication");
   assert.equal(application.url, canonical);
   assert.equal(application.image, socialImage);
-  assert.equal(application.softwareVersion, "0.4.8");
+  assert.equal(application.softwareVersion, "0.4.9");
   assert.match(robots, /^User-agent: \*$/m);
   assert.match(robots, /^Allow: \/$/m);
   assert.ok(robots.includes(`Sitemap: ${canonical}sitemap.xml`));

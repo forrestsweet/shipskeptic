@@ -1,4 +1,4 @@
-export const VERSION = "0.4.8";
+export const VERSION = "0.4.9";
 export const MAX_TEXT_BYTES = 262_144;
 
 const README_NAMES = new Set(["readme.md", "readme.rst", "readme.txt", "readme"]);
@@ -26,7 +26,7 @@ const TEST_COMMAND =
 const CONTROL_CHARACTERS =
   /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 const SECRET_NAMES =
-  "(?:authorization|auth|token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|oauth2[-_]?bearer)";
+  "(?:[A-Za-z0-9]+[_-])*(?:authorization|auth|token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|oauth2[-_]?bearer)";
 const SECRET_ARGUMENT_PREFIX = new RegExp(
   `(?:` +
     `(?<![\\w-])["']?--?${SECRET_NAMES}["']?(?:\\s*[:=]\\s*)` +
@@ -43,7 +43,6 @@ const CURL_CREDENTIAL_OPTION =
 const DOCKER_PASSWORD_OPTION =
   /(?<![\w-])(?:-p(?=[\s=]|[^\s-])|--password(?![A-Za-z0-9_-]))/gi;
 const MYSQL_PASSWORD_OPTION = /(?<![\w-])-p(?=[^\s])/g;
-const COMMAND_SEGMENT = /[^;&|\r\n]+/g;
 const COMMAND_PREFIX =
   /^[\s$>]*(?:sudo\s+(?:-\S+\s+)*)?(?:env\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*([^\s]+)/i;
 const SECRET_PATTERNS = [
@@ -59,12 +58,12 @@ const SECRET_PATTERNS = [
   },
   {
     pattern:
-      /(?<![\w-])(["']?(?:--?)?(?:authorization|auth|token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|oauth2[-_]?bearer)["']?[^\S\r\n]*[:=][^\S\r\n]*)(?:(?:"(?:\\[^\r\n]|[^"\\\r\n])*"|'[^'\r\n]*'|\\[^\r\n]|[^\s"'\\;&|<>()])+)/gi,
+      /(?<![\w-])(["']?(?:--?)?(?:[A-Za-z0-9]+[_-])*(?:authorization|auth|token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|oauth2[-_]?bearer)["']?[^\S\r\n]*[:=][^\S\r\n]*)(?:(?:"(?:\\[^\r\n]|[^"\\\r\n])*"|'[^'\r\n]*'|\\[^\r\n]|[^\s"'\\;&|<>()])+)/gi,
     replacement: "$1[REDACTED]",
   },
   {
     pattern:
-      /(?<![\w-])(--?(?:authorization|auth|token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|oauth2[-_]?bearer)[^\S\r\n]+)(?:(?:"(?:\\[^\r\n]|[^"\\\r\n])*"|'[^'\r\n]*'|\\[^\r\n]|[^\s"'\\;&|<>()])+)/gi,
+      /(?<![\w-])(--?(?:[A-Za-z0-9]+[_-])*(?:authorization|auth|token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|oauth2[-_]?bearer)[^\S\r\n]+)(?:(?:"(?:\\[^\r\n]|[^"\\\r\n])*"|'[^'\r\n]*'|\\[^\r\n]|[^\s"'\\;&|<>()])+)/gi,
     replacement: "$1[REDACTED]",
   },
   {
@@ -327,6 +326,37 @@ function yamlScalarValue(raw) {
   return plainYamlValue(raw);
 }
 
+function parseAtxHeading(line) {
+  let index = 0;
+  while (index < line.length && index < 3 && (line[index] === " " || line[index] === "\t")) {
+    index += 1;
+  }
+  if (index >= line.length || line[index] !== "#") {
+    return null;
+  }
+  const markerStart = index;
+  while (index < line.length && line[index] === "#") {
+    index += 1;
+  }
+  const level = index - markerStart;
+  if (
+    level > 6 ||
+    index >= line.length ||
+    (line[index] !== " " && line[index] !== "\t")
+  ) {
+    return null;
+  }
+  while (index < line.length && (line[index] === " " || line[index] === "\t")) {
+    index += 1;
+  }
+  const title = line
+    .slice(index)
+    .replace(/[ \t]+$/, "")
+    .replace(/#+$/, "")
+    .replace(/[ \t]+$/, "");
+  return title ? [level, title] : null;
+}
+
 export function markdownHeadings(text) {
   const headings = [];
   let inFence = false;
@@ -338,16 +368,9 @@ export function markdownHeadings(text) {
     if (inFence) {
       continue;
     }
-    const match = /^[^\S\r\n]{0,3}#{1,6}[^\S\r\n]+/.exec(line);
-    if (match) {
-      const heading = line
-        .slice(match[0].length)
-        .replace(/[ \t]+$/, "")
-        .replace(/#+$/, "")
-        .replace(/[ \t]+$/, "");
-      if (heading) {
-        headings.push(heading);
-      }
+    const parsed = parseAtxHeading(line);
+    if (parsed) {
+      headings.push(parsed[1]);
     }
   }
   return headings;
@@ -423,8 +446,12 @@ function shellContinuationLines(body) {
   return logical;
 }
 
-function consumeQuotedShell(text, start, quote) {
+function consumeQuotedShell(text, start, quote, ansiC = false) {
   let index = start + 1;
+  if (quote === "'" && !ansiC) {
+    const closing = text.indexOf("'", index);
+    return closing < 0 ? [text.length, false] : [closing + 1, true];
+  }
   while (index < text.length) {
     const character = text[index];
     if (character === "\\") {
@@ -446,12 +473,7 @@ function consumeQuotedShell(text, start, quote) {
       continue;
     }
     if (quote === '"' && character === "`") {
-      const [nextIndex, complete] = consumeBacktick(text, index);
-      if (!complete) {
-        return [text.length, false];
-      }
-      index = nextIndex;
-      continue;
+      return [text.length, false];
     }
     index += 1;
   }
@@ -497,6 +519,19 @@ function consumeCommandSubstitution(text, start) {
       index += 2;
       continue;
     }
+    if (character === "$" && text.startsWith("$'", index)) {
+      const [nextIndex, complete] = consumeQuotedShell(
+        text,
+        index + 1,
+        "'",
+        true,
+      );
+      if (!complete) {
+        return [text.length, false];
+      }
+      index = nextIndex;
+      continue;
+    }
     if (character === "'" || character === '"') {
       const [nextIndex, complete] = consumeQuotedShell(text, index, character);
       if (!complete) {
@@ -530,6 +565,14 @@ function consumeShellArgument(text, start) {
   let index = start;
   while (index < text.length) {
     const character = text[index];
+    if (text.startsWith("<(", index) || text.startsWith(">(", index)) {
+      const [nextIndex, complete] = consumeCommandSubstitution(text, index);
+      if (!complete) {
+        return text.length;
+      }
+      index = nextIndex;
+      continue;
+    }
     if (" \t\r\n;&|<>()".includes(character)) {
       break;
     }
@@ -538,6 +581,19 @@ function consumeShellArgument(text, start) {
         return text.length;
       }
       index += 2;
+      continue;
+    }
+    if (character === "$" && text.startsWith("$'", index)) {
+      const [nextIndex, complete] = consumeQuotedShell(
+        text,
+        index + 1,
+        "'",
+        true,
+      );
+      if (!complete) {
+        return text.length;
+      }
+      index = nextIndex;
       continue;
     }
     if (character === "'" || character === '"') {
@@ -557,12 +613,7 @@ function consumeShellArgument(text, start) {
       continue;
     }
     if (character === "`") {
-      const [nextIndex, complete] = consumeBacktick(text, index);
-      if (!complete) {
-        return text.length;
-      }
-      index = nextIndex;
-      continue;
+      return text.length;
     }
     index += 1;
   }
@@ -682,18 +733,131 @@ function redactCommandSegment(segment) {
   return segment;
 }
 
+function usesPasswordStdin(segment) {
+  const command = commandName(segment);
+  return (
+    (command === "docker" || command === "podman") &&
+    /(?<![\w-])login(?![\w-])/i.test(segment) &&
+    /(?<![\w-])--password-stdin(?![\w-])/i.test(segment)
+  );
+}
+
+function commandSegments(text) {
+  const segments = [];
+  let start = 0;
+  let index = 0;
+  const separators = ";&|\r\n";
+  while (index < text.length) {
+    const character = text[index];
+    if (character === "\\") {
+      if (index + 1 >= text.length) {
+        break;
+      }
+      index += 2;
+      continue;
+    }
+    if (character === "$" && text.startsWith("$'", index)) {
+      const [nextIndex, complete] = consumeQuotedShell(
+        text,
+        index + 1,
+        "'",
+        true,
+      );
+      if (!complete) {
+        break;
+      }
+      index = nextIndex;
+      continue;
+    }
+    if (character === "$" && text.startsWith("$(", index)) {
+      const [nextIndex, complete] = consumeCommandSubstitution(text, index);
+      if (!complete) {
+        break;
+      }
+      index = nextIndex;
+      continue;
+    }
+    if (character === "'" || character === '"') {
+      const [nextIndex, complete] = consumeQuotedShell(text, index, character);
+      if (!complete) {
+        break;
+      }
+      index = nextIndex;
+      continue;
+    }
+    if (character === "`") {
+      break;
+    }
+    if (text.startsWith("<(", index) || text.startsWith(">(", index)) {
+      const [nextIndex, complete] = consumeCommandSubstitution(text, index);
+      if (!complete) {
+        break;
+      }
+      index = nextIndex;
+      continue;
+    }
+    if (separators.includes(character)) {
+      if (index > start) {
+        segments.push([start, index]);
+      }
+      index += 1;
+      while (index < text.length && separators.includes(text[index])) {
+        index += 1;
+      }
+      start = index;
+      continue;
+    }
+    index += 1;
+  }
+  if (start < text.length) {
+    segments.push([start, text.length]);
+  }
+  return segments;
+}
+
+function isPipelineSeparator(gap) {
+  const compact = gap.replace(/[\r\n]/g, "");
+  return compact === "|" || compact === "|&";
+}
+
 function redactCommandCredentials(text) {
+  const segments = commandSegments(text);
+  const wholeRedactions = new Set();
+  for (let index = 0; index < segments.length; index += 1) {
+    const [start, end] = segments[index];
+    if (!usesPasswordStdin(text.slice(start, end))) {
+      continue;
+    }
+    wholeRedactions.add(index);
+    let previous = index - 1;
+    while (
+      previous >= 0 &&
+      isPipelineSeparator(text.slice(segments[previous][1], segments[previous + 1][0]))
+    ) {
+      wholeRedactions.add(previous);
+      previous -= 1;
+    }
+  }
+
   const pieces = [];
   let cursor = 0;
   let changed = false;
-  for (const match of text.matchAll(COMMAND_SEGMENT)) {
-    const segment = match[0];
-    const redacted = redactCommandSegment(segment);
+  for (let index = 0; index < segments.length; index += 1) {
+    const [start, end] = segments[index];
+    const segment = text.slice(start, end);
+    let redacted;
+    if (wholeRedactions.has(index)) {
+      const leading = (/^[ \t]*/.exec(segment) ?? [""])[0];
+      const trailing = (/[ \t]*$/.exec(segment) ?? [""])[0];
+      redacted = `${leading}[REDACTED]${trailing}`;
+    } else {
+      redacted = redactCommandSegment(segment);
+    }
     if (redacted === segment) {
       continue;
     }
-    pieces.push(text.slice(cursor, match.index), redacted);
-    cursor = match.index + segment.length;
+    pieces.push(text.slice(cursor, start), redacted);
+    cursor = end;
     changed = true;
   }
   if (!changed) {
@@ -949,7 +1113,6 @@ function quickstartSections(text) {
   const sections = [];
   const fenceOpen = /^[ \t]{0,3}```([^\n`]*)$/;
   const fenceClose = /^[ \t]{0,3}```[ \t]*$/;
-  const headingPattern = /^[ \t]{0,3}(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$/;
   let active = null;
   let inFence = false;
   let fenceLanguage = "";
@@ -980,10 +1143,9 @@ function quickstartSections(text) {
       continue;
     }
 
-    const heading = headingPattern.exec(line);
+    const heading = parseAtxHeading(line);
     if (heading) {
-      const level = heading[1].length;
-      const title = heading[2].replace(/[ \t]+$/, "");
+      const [level, title] = heading;
       if (active !== null && level <= active.level) {
         closeActive();
       }
@@ -1051,6 +1213,23 @@ function hasDemoUrl(text) {
     if (badgeHosts.some((suffix) => hostMatches(host, suffix))) {
       return false;
     }
+    const pathSegments = parsed.pathname
+      .split("/")
+      .filter(Boolean)
+      .map((segment) => segment.toLowerCase());
+    const isBadgeAsset = pathSegments.some(
+      (segment) =>
+        ["badge", "badges", "badge.svg", "build-status", "coverage"].includes(
+          segment,
+        ) ||
+        (segment.endsWith(".svg") &&
+          tokens(segment).some((token) =>
+            ["badge", "badges", "coverage"].includes(token),
+          )),
+    );
+    if (isBadgeAsset) {
+      return false;
+    }
     if (mediaHosts.some((suffix) => hostMatches(host, suffix))) {
       return true;
     }
@@ -1068,13 +1247,11 @@ function hasDemoUrl(text) {
     ) {
       return true;
     }
-    return parsed.pathname
-      .split("/")
-      .some((part) =>
-        tokens(part).some(
-          (token) => token === "demo" || token === "playground",
-        ),
-      );
+    return pathSegments.some((part) =>
+      tokens(part).some(
+        (token) => token === "demo" || token === "playground",
+      ),
+    );
   });
 }
 
@@ -1704,7 +1881,7 @@ export function auditRepository({ files, contents, target = "public repository" 
       "pass",
       8,
       8,
-      `${readme}: ${runnableCommand}`,
+      `${readme}: ${sanitizeEvidence(runnableCommand, 500)}`,
       "",
     );
   } else if (examplesFile) {
@@ -1953,7 +2130,7 @@ export function auditRepository({ files, contents, target = "public repository" 
     /^\.github\/issue_template\//i.test(path),
   );
   const supportSection = headings.some((heading) =>
-    /security|support|help|faq|getting help/i.test(heading),
+    /\b(?:security|support|help|faqs?|getting help)\b/i.test(heading),
   );
   const supportEvidence =
     supportFile ||
