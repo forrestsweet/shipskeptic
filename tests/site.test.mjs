@@ -160,6 +160,31 @@ test("a complete package manifest can satisfy incomplete skill metadata", () => 
   assert.equal(metadata.evidence, "package.json");
 });
 
+test("supported root and plugin manifests satisfy skill metadata", () => {
+  for (const manifest of [
+    "plugin.json",
+    ".codex-plugin/plugin.json",
+    ".github/plugin/plugin.json",
+    ".plugin/plugin.json",
+    ".claude-plugin/plugin.json",
+  ]) {
+    const report = auditRepository({
+      files: [manifest],
+      contents: {
+        [manifest]: JSON.stringify({
+          name: "plugin-demo",
+          description: "Explicit plugin metadata.",
+        }),
+      },
+    });
+    const metadata = report.signals.find((signal) => signal.id === "metadata");
+
+    assert.equal(metadata.status, "pass", manifest);
+    assert.equal(metadata.points, 8, manifest);
+    assert.equal(metadata.evidence, manifest);
+  }
+});
+
 test("literal setup.py metadata is parsed without executing the file", () => {
   const files = ["setup.py"];
   const contents = {
@@ -222,6 +247,38 @@ test("evidence redaction handles prefixed environment names", () => {
   }
   assert.ok(output.match(/\[REDACTED\]/g).length >= values.length);
   assert.match(output, /--author Alice/);
+});
+
+test("evidence redaction handles extended secret names and preserves author", () => {
+  const values = [
+    "fixture-passphrase",
+    "fixture-openai-key",
+    "fixture-secretkey",
+  ];
+  const output = sanitizeEvidence(
+    "python3 demo.py --passphrase fixture-passphrase " +
+      "--openai-key fixture-openai-key " +
+      "--secretkey fixture-secretkey --author Alice",
+    500,
+  );
+
+  for (const value of values) {
+    assert.doesNotMatch(output, new RegExp(value));
+  }
+  assert.ok(output.match(/\[REDACTED\]/g).length >= values.length);
+  assert.match(output, /--author Alice/);
+});
+
+test("secret argument boundaries do not begin inside underscores", () => {
+  assert.equal(
+    sanitizeEvidence("a_token=fixture-secret", 500),
+    "a_token=[REDACTED]",
+  );
+
+  const noisy = `${"a_".repeat(20_000)}TOKEN=fixture-secret`;
+  const output = sanitizeEvidence(noisy, 50_000);
+  assert.ok(output.endsWith("TOKEN=[REDACTED]"));
+  assert.doesNotMatch(output, /fixture-secret/);
 });
 
 test("evidence redaction respects shell quote dialects", () => {
@@ -398,9 +455,21 @@ test("sensitive HTTP headers redact remaining command text", () => {
   ]) {
     const output = sanitizeEvidence(command, 500);
     assert.doesNotMatch(output, new RegExp(secret));
-    assert.doesNotMatch(output, /https:\/\/example\.com/);
+    assert.match(output, /https:\/\/example\.com\/private/);
     assert.match(output, /\[REDACTED\]/);
   }
+});
+
+test("sensitive HTTP headers redact only the value", () => {
+  assert.equal(
+    sanitizeEvidence(
+      "curl -H 'Ocp-Apim-Subscription-Key: value' " +
+        "https://example.invalid",
+      500,
+    ),
+    "curl -H 'Ocp-Apim-Subscription-Key:[REDACTED]' " +
+      "https://example.invalid",
+  );
 });
 
 test("curl short options redact attached credentials", () => {
@@ -517,6 +586,24 @@ test("shell and timeout wrappers recursively redact commands", () => {
     ),
     "[REDACTED]",
   );
+});
+
+test("twine, az, and Windows curl credentials are redacted", () => {
+  const cases = [
+    [
+      "twine upload -p pypi-secret dist/*",
+      "twine upload -p [REDACTED] dist/*",
+    ],
+    ["az login -p azure-secret", "az login -p [REDACTED]"],
+    [
+      String.raw`cd demo && C:\Windows\System32\curl.exe -u alice:opaque123 https://example.invalid`,
+      String.raw`cd demo && C:\Windows\System32\curl.exe -u [REDACTED] https://example.invalid`,
+    ],
+  ];
+
+  for (const [command, expected] of cases) {
+    assert.equal(sanitizeEvidence(command, 500), expected);
+  }
 });
 
 test("shell grouping keeps password-stdin pipelines redacted", () => {
@@ -710,6 +797,67 @@ test("heading parsing and demo URL detection handle hostile and short inputs", (
   assert.equal(quickstart.status, "fail");
 });
 
+test("Markdown Setext headings and Quickstart boundaries are respected", () => {
+  const text =
+    "Project\n" +
+    "=======\n\n" +
+    "Quickstart\n" +
+    "----------\n\n" +
+    "```bash\n" +
+    "python3 demo.py\n" +
+    "```\n\n" +
+    "---\n\n" +
+    "- list item\n" +
+    "---\n\n" +
+    "    indented text\n" +
+    "---\n\n" +
+    "> block quote\n" +
+    "---\n\n" +
+    "~~~~~~~~text\n" +
+    "Hidden\n" +
+    "======\n" +
+    "~~~~~~~~\n\n" +
+    "Visible\n" +
+    "-------\n";
+
+  assert.deepEqual(markdownHeadings(text), ["Project", "Quickstart", "Visible"]);
+
+  const overview =
+    "This overview is long enough to explain the visitor outcome clearly.";
+  const report = auditRepository({
+    files: ["README.md"],
+    contents: {
+      "README.md":
+        "Project\n=======\n\n" +
+        overview +
+        "\n\nQuickstart\n----------\n\n```bash\n" +
+        "python3 demo.py --check\n```\n\n" +
+        "Reference\n---------\n",
+    },
+  });
+  const quickstart = report.signals.find(
+    (signal) => signal.id === "quickstart",
+  );
+  assert.equal(quickstart.status, "pass");
+  assert.match(quickstart.evidence, /python3 demo\.py --check/);
+
+  const boundary = auditRepository({
+    files: ["README.md"],
+    contents: {
+      "README.md":
+        "Project\n=======\n\n" +
+        overview +
+        "\n\nQuickstart\n----------\n\nRead the notes first.\n\n" +
+        "Reference\n---------\n\n```bash\npython3 demo.py\n```\n",
+    },
+  });
+  const boundedQuickstart = boundary.signals.find(
+    (signal) => signal.id === "quickstart",
+  );
+  assert.equal(boundedQuickstart.status, "warn");
+  assert.equal(boundedQuickstart.points, 4);
+});
+
 test("demo URL detection rejects badges, status links, and partial demo terms", () => {
   for (const rejected of [
     "https://img.shields.io/badge/demo-live-green",
@@ -767,7 +915,7 @@ test("Markdown fences match markers and lengths and preserve info languages", ()
     "# hidden code\n" +
     "```\n";
 
-  assert.equal(VERSION, "0.4.15");
+  assert.equal(VERSION, "0.4.16");
   assert.deepEqual(markdownHeadings(markdown), ["Top", "Bottom"]);
   assert.deepEqual(fencedBlocks(markdown), [
     ["bash", "# hidden\n~~~\n# still hidden"],
@@ -827,8 +975,12 @@ test("HTML alt text, badge hosts, status APIs, and repository hosts are excluded
     "A sufficiently long overview explains this repository and its intended visitor outcome.\n\n";
   for (const rejected of [
     '<img alt="Build badge" src="https://cdn.example.com/output.png">',
+    "![Project logo](https://cdn.example.com/logo.png)",
+    "![Project avatar](https://cdn.example.com/avatar.png)",
+    "![Project contributor](https://cdn.example.com/contributor.png)",
     "<https://badge.fury.io/js/demo.svg>",
     "<https://dev.azure.com/acme/project/_apis/build/status/1?branchName=main>",
+    '<img alt="Real output" src="https://dev.azure.com/acme/demo/_apis/build/status/123">',
     "<https://github.com/acme/demo>",
     "<https://gitlab.com/acme/demo>",
     "<https://bitbucket.org/acme/demo>",
@@ -855,6 +1007,22 @@ test("HTML alt text, badge hosts, status APIs, and repository hosts are excluded
   });
   assert.equal(
     accepted.signals.find((signal) => signal.id === "visible_proof").status,
+    "pass",
+  );
+
+  const localAccepted = auditRepository({
+    files: ["README.md", "assets/logo-output.png"],
+    contents: {
+      "README.md":
+        "# Demo\n\n" +
+        overview +
+        "![Real output](assets/logo-output.png)\n",
+      "assets/logo-output.png": "image fixture",
+    },
+  });
+  assert.equal(
+    localAccepted.signals.find((signal) => signal.id === "visible_proof")
+      .status,
     "pass",
   );
 });
@@ -884,6 +1052,20 @@ test("license and contributing discovery rejects lookalike source paths", () => 
     "pass",
   );
 
+  const unlicense = auditRepository({
+    files: ["UNLICENSE"],
+    contents: {
+      UNLICENSE:
+        "This is free and unencumbered software released into the public domain.",
+    },
+  });
+  const unlicenseSignal = unlicense.signals.find(
+    (signal) => signal.id === "license",
+  );
+  assert.equal(unlicenseSignal.status, "pass");
+  assert.match(unlicenseSignal.evidence, /UNLICENSE/);
+  assert.match(unlicenseSignal.evidence, /Unlicense/);
+
   for (const path of [
     "CONTRIBUTING.md",
     ".github/CONTRIBUTING.md",
@@ -908,6 +1090,22 @@ test("license and contributing discovery rejects lookalike source paths", () => 
     ignored.signals.find((signal) => signal.id === "contribution").status,
     "fail",
   );
+});
+
+test("composer metadata is parsed and counted as complete", () => {
+  const report = auditRepository({
+    files: ["composer.json"],
+    contents: {
+      "composer.json": JSON.stringify({
+        name: "vendor/demo",
+        description: "A small Composer package.",
+      }),
+    },
+  });
+  const metadata = report.signals.find((signal) => signal.id === "metadata");
+
+  assert.equal(metadata.status, "pass");
+  assert.equal(metadata.evidence, "composer.json");
 });
 
 test("test evidence excludes fixtures and support files and checks code content", () => {
@@ -1017,6 +1215,122 @@ test("unclosed Markdown image markers do not become proof", () => {
   const visual = report.signals.find((signal) => signal.id === "visible_proof");
   assert.equal(visual.status, "fail");
   assert.equal(visual.points, 0);
+});
+
+test("comment markers inside Markdown, RST, and inline code remain literal", () => {
+  const overview =
+    "This overview is long enough to explain the intended visitor outcome.";
+  const cases = [
+    [
+      "README.md",
+      "# Demo\n\n" +
+        overview +
+        "\n\n```markdown\n<!-- literal marker\n```\n\n" +
+        "https://demo.example.com\n",
+    ],
+    [
+      "README.rst",
+      "Demo\n====\n\n" +
+        overview +
+        "\n\n.. code-block:: text\n\n   <!-- literal marker\n\n" +
+        "https://demo.example.com\n",
+    ],
+    [
+      "README.md",
+      "# Demo\n\n" +
+        overview +
+        "\n\n`<!--` https://demo.example.com\n",
+    ],
+  ];
+
+  for (const [file, text] of cases) {
+    const report = auditRepository({
+      files: [file],
+      contents: { [file]: text },
+    });
+    assert.equal(
+      report.signals.find((signal) => signal.id === "visible_proof").status,
+      "pass",
+      file,
+    );
+  }
+});
+
+test("unclosed HTML comments and fences hide visual and verification evidence", () => {
+  const overview =
+    "This overview is long enough to explain the intended visitor outcome.";
+  const hiddenCases = [
+    "# Demo\n\n" +
+      overview +
+      "\n\n<!--\n" +
+      "![Hidden output](https://cdn.example.com/output.png)\n" +
+      "https://demo.example.com\n" +
+      "pytest\n",
+    "# Demo\n\n" +
+      overview +
+      "\n\n```markdown\n" +
+      "![Hidden output](https://cdn.example.com/output.png)\n" +
+      "https://demo.example.com\n" +
+      "pytest\n",
+  ];
+
+  for (const readme of hiddenCases) {
+    const report = auditRepository({
+      files: ["README.md"],
+      contents: { "README.md": readme },
+    });
+    assert.equal(
+      report.signals.find((signal) => signal.id === "visible_proof").status,
+      "fail",
+    );
+    assert.equal(
+      report.signals.find((signal) => signal.id === "verification").status,
+      "fail",
+    );
+  }
+});
+
+test("documented test commands require executable examples", () => {
+  const overview =
+    "This overview is long enough to explain the intended visitor outcome.";
+  for (const command of [
+    "pytest",
+    "python3 -m unittest discover -s tests -v",
+    "npm test",
+    "cargo test",
+    "make test",
+  ]) {
+    const report = auditRepository({
+      files: ["README.md"],
+      contents: {
+        "README.md":
+          `# Demo\n\n${overview}\n\n\`\`\`bash\n${command}\n\`\`\`\n`,
+      },
+    });
+    assert.equal(
+      report.signals.find((signal) => signal.id === "verification").status,
+      "pass",
+      command,
+    );
+  }
+
+  for (const text of [
+    "Run the test suite before opening a pull request.",
+    "```bash\n# pytest\n```\n",
+    "```text\npytest\n```\n",
+  ]) {
+    const report = auditRepository({
+      files: ["README.md"],
+      contents: {
+        "README.md": `# Demo\n\n${overview}\n\n${text}`,
+      },
+    });
+    assert.equal(
+      report.signals.find((signal) => signal.id === "verification").status,
+      "fail",
+      text,
+    );
+  }
 });
 
 test("broken Markdown and incomplete HTML images do not become proof", () => {
@@ -1886,7 +2200,7 @@ test("the public site exposes canonical, social, and crawler metadata", () => {
   assert.equal(application["@type"], "SoftwareApplication");
   assert.equal(application.url, canonical);
   assert.equal(application.image, socialImage);
-  assert.equal(application.softwareVersion, "0.4.15");
+  assert.equal(application.softwareVersion, "0.4.16");
   assert.match(robots, /^User-agent: \*$/m);
   assert.match(robots, /^Allow: \/$/m);
   assert.ok(robots.includes(`Sitemap: ${canonical}sitemap.xml`));

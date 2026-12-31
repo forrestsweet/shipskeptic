@@ -2,6 +2,25 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.4.16 - 2027-01-01
+
+- Aligned the local Python scanner and browser analyzer across credential
+  boundaries, value-only HTTP header redaction, sensitive argument names,
+  `twine`, `az`, Windows `curl`, AWS configuration, `sshpass`, and grouped or
+  nested shell commands.
+- Made directory walking iterative under narrow descriptor limits and expanded
+  anchored-read tests to deeply nested repository paths.
+- Kept Markdown, reStructuredText, inline code, HTML comments, and unclosed
+  fences consistent when detecting demo URLs, product visuals, Quickstart
+  commands, and documented test commands.
+- Required test commands to appear in executable examples, recognized
+  `composer.json` and `UNLICENSE`, accepted all documented root and plugin
+  manifest paths, and excluded logo, avatar, contributor, and known status
+  images from product proof.
+- Expanded verification to 149 Python tests and 91 dependency-free Node tests.
+- Prepared with Codex/OpenAI assistance, with changes reviewed and verified
+  before release.
+
 ## 0.4.15 - 2027-01-01
 
 - Failed closed for `env -S` and `--split-string` invocations, including
