@@ -1,4 +1,4 @@
-export const VERSION = "0.3.0";
+export const VERSION = "0.3.1";
 export const MAX_TEXT_BYTES = 262_144;
 
 const README_NAMES = new Set(["readme.md", "readme.rst", "readme.txt", "readme"]);
@@ -15,10 +15,21 @@ const SHELL_LANGS = new Set([
 ]);
 const COMMAND_HINT =
   /^(?:python3?|pipx?|uv|npm|npx|pnpm|yarn|bun|cargo|go|make|docker|git|curl|brew|apt|winget|deno|just)\b/;
+const WORKFLOW_RUN = /^[^\S\r\n]*(?:-[^\S\r\n]*)?run:[^\S\r\n]*\S/m;
 const TEST_COMMAND =
   /\b(?:pytest|python3?\s+-m\s+unittest|npm\s+test|pnpm\s+test|yarn\s+test|cargo\s+test|go\s+test|dotnet\s+test|mvn\s+test|gradle\s+test|make\s+test|just\s+test)\b/i;
-const DEMO_URL =
-  /https?:\/\/[^\s)"'>]+(?:youtube\.com|youtu\.be|vimeo\.com|loom\.com|asciinema\.org|demo|playground|pages\.dev|vercel\.app|streamlit\.app)/i;
+const DEMO_MARKERS = [
+  "youtube.com",
+  "youtu.be",
+  "vimeo.com",
+  "loom.com",
+  "asciinema.org",
+  "demo",
+  "playground",
+  "pages.dev",
+  "vercel.app",
+  "streamlit.app",
+];
 const SECRET_PATTERNS = [
   {
     pattern: /\b(?:gh[pousr]_[A-Za-z0-9_]{10,}|github_pat_[A-Za-z0-9_]{20,})\b/g,
@@ -26,16 +37,23 @@ const SECRET_PATTERNS = [
   },
   { pattern: /\bAKIA[0-9A-Z]{16}\b/g, replacement: "[REDACTED]" },
   {
-    pattern: /(authorization\s*:\s*(?:bearer|basic)\s+)[^\s"']+/gi,
+    pattern:
+      /(["']?authorization["']?[^\S\r\n]*:[^\S\r\n]*["']?(?:bearer|basic)[^\S\r\n]+)[^\s"']+/gi,
     replacement: "$1[REDACTED]",
   },
   {
     pattern:
-      /((?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key)\s*[:=]\s*)[^\s"',;]+/gi,
+      /(["']?(?:--?)?(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key)["']?[^\S\r\n]*[:=][^\S\r\n]*)(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[^\s"',;]+)/gi,
     replacement: "$1[REDACTED]",
   },
   {
-    pattern: /([?&](?:access_token|token|key|secret|password)=)[^&\s]+/gi,
+    pattern:
+      /(--?(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key)[^\S\r\n]+)(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[^\s"',;]+)/gi,
+    replacement: "$1[REDACTED]",
+  },
+  {
+    pattern:
+      /([?&](?:access_token|token|key|secret|password)=)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^&\s"']+)/gi,
     replacement: "$1[REDACTED]",
   },
 ];
@@ -170,7 +188,8 @@ export function frontmatter(text) {
     const value = line
       .slice(pivot + 1)
       .trim()
-      .replace(/^(["'])(.*)\1$/, "$2");
+      .replace(/^(["'])(.*)\1$/, "$2")
+      .trim();
     meta[key] = value;
   }
   return meta;
@@ -187,9 +206,16 @@ export function markdownHeadings(text) {
     if (inFence) {
       continue;
     }
-    const match = /^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$/.exec(line);
+    const match = /^[^\S\r\n]{0,3}#{1,6}[^\S\r\n]+/.exec(line);
     if (match) {
-      headings.push(match[1]);
+      const heading = line
+        .slice(match[0].length)
+        .replace(/[ \t]+$/, "")
+        .replace(/#+$/, "")
+        .replace(/[ \t]+$/, "");
+      if (heading) {
+        headings.push(heading);
+      }
     }
   }
   return headings;
@@ -253,18 +279,37 @@ export function sanitizeEvidence(text, limit = 180) {
 
 export function licenseKind(text) {
   const lowered = String(text ?? "").toLowerCase();
-  const markers = [
-    ["MIT", "permission is hereby granted, free of charge"],
-    ["Apache-2.0", "apache license"],
-    ["GPL", "gnu general public license"],
-    ["BSD", "redistribution and use in source and binary forms"],
-    ["MPL-2.0", "mozilla public license"],
-    [
-      "Unlicense",
+  if (lowered.includes("permission is hereby granted, free of charge")) {
+    return "MIT";
+  }
+  if (lowered.includes("gnu general public license")) {
+    return "GPL";
+  }
+  if (lowered.includes("redistribution and use in source and binary forms")) {
+    return "BSD";
+  }
+  if (
+    lowered.includes(
       "this is free and unencumbered software released into the public domain",
-    ],
-  ];
-  return markers.find(([, marker]) => lowered.includes(marker))?.[0] ?? null;
+    )
+  ) {
+    return "Unlicense";
+  }
+  for (const [marker, family] of [
+    ["apache license", "Apache"],
+    ["mozilla public license", "MPL"],
+  ]) {
+    if (!lowered.includes(marker)) {
+      continue;
+    }
+    const version = lowered.match(
+      new RegExp(
+        `${marker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[,\\s]+version[ \\t\\r\\n]+([0-9]+(?:\\.[0-9]+)?)`,
+      ),
+    );
+    return version ? `${family}-${version[1]}` : family;
+  }
+  return null;
 }
 
 function normalizeRelativeUrl(value) {
@@ -292,7 +337,11 @@ function normalizeRelativeUrl(value) {
 }
 
 function hasDemoUrl(text) {
-  return DEMO_URL.test(String(text ?? ""));
+  const urls = String(text ?? "").match(/https?:\/\/[^\s<>"'`)\]]+/gi) ?? [];
+  return urls.some((url) => {
+    const lowered = url.toLowerCase();
+    return DEMO_MARKERS.some((marker) => lowered.includes(marker));
+  });
 }
 
 function hasNonBadgeVisual(text, files) {
@@ -311,7 +360,9 @@ function hasNonBadgeVisual(text, files) {
     return Boolean(normalized && localFiles.has(normalized));
   };
 
-  for (const match of String(text ?? "").matchAll(/!\[([^\]]*)\]\(([^)\s]+)/g)) {
+  for (const match of String(text ?? "").matchAll(
+    /!\[([^\[\]]*)\]\(([^)\s]+)/g,
+  )) {
     const marker = `${match[1]} ${match[2]}`.toLowerCase();
     if (!isBadge(marker) && usable(match[2])) {
       return true;
@@ -447,23 +498,55 @@ function literalSetupMetadata(text) {
   return {};
 }
 
+function nonemptyString(value) {
+  return typeof value === "string" && value.trim() !== "";
+}
+
+function nonemptyObjectFields(data, fields) {
+  return (
+    data !== null &&
+    typeof data === "object" &&
+    !Array.isArray(data) &&
+    fields.every((field) => nonemptyString(data[field]))
+  );
+}
+
+function tomlHasNonemptyField(text, field) {
+  const pattern = new RegExp(
+    `^[^\\S\\r\\n]*${field}[^\\S\\r\\n]*=[^\\S\\r\\n]*(?:"([^"\\r\\n]*)"|'([^'\\r\\n]*)'|([^\\s#]+))`,
+    "gmi",
+  );
+  for (const match of String(text ?? "").matchAll(pattern)) {
+    const value = match[1] ?? match[2] ?? match[3] ?? "";
+    if (value.trim()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function exactFile(files, name) {
+  const target = name.toLowerCase();
+  return files.find((path) => path.toLowerCase() === target);
+}
+
 function readManifest(files, index) {
   let incomplete = null;
 
-  const skill = firstMatch(files, (path) => lname(path) === "skill.md");
+  const skill = exactFile(files, "SKILL.md");
   if (skill) {
     const meta = frontmatter(readText(index, skill));
-    if (meta.name && meta.description) {
+    if (nonemptyString(meta.name) && nonemptyString(meta.description)) {
       return [true, true, skill];
     }
     incomplete ||= skill;
   }
 
-  const packageJson = firstMatch(files, (path) => lname(path) === "package.json");
+  const packageJson = exactFile(files, "package.json");
   if (packageJson) {
     try {
       const data = JSON.parse(readText(index, packageJson));
-      if (data?.name && data?.description) {
+      if (nonemptyObjectFields(data, ["name", "description"])) {
         return [true, true, packageJson];
       }
     } catch {
@@ -472,28 +555,36 @@ function readManifest(files, index) {
     incomplete ||= packageJson;
   }
 
-  for (const candidate of [
-    "pyproject.toml",
-    "cargo.toml",
-    "plugin.json",
-    ".codex-plugin/plugin.json",
-  ]) {
-    const found = firstMatch(files, (path) => path.toLowerCase() === candidate);
+  for (const candidate of ["pyproject.toml", "cargo.toml"]) {
+    const found = exactFile(files, candidate);
     if (found) {
-      const text = readText(index, found).toLowerCase();
-      const hasName =
-        /["']?name["']?\s*[:=]/.test(text) || /^name\s*=/m.test(text);
-      const hasDescription =
-        /["']?description["']?\s*[:=]/.test(text) ||
-        /^description\s*=/m.test(text);
-      if (hasName && hasDescription) {
+      const text = readText(index, found);
+      if (
+        tomlHasNonemptyField(text, "name") &&
+        tomlHasNonemptyField(text, "description")
+      ) {
         return [true, true, found];
       }
       incomplete ||= found;
     }
   }
 
-  const setupCfg = firstMatch(files, (path) => lname(path) === "setup.cfg");
+  for (const candidate of ["plugin.json", ".codex-plugin/plugin.json"]) {
+    const found = exactFile(files, candidate);
+    if (found) {
+      try {
+        const data = JSON.parse(readText(index, found));
+        if (nonemptyObjectFields(data, ["name", "description"])) {
+          return [true, true, found];
+        }
+      } catch {
+        // Malformed JSON remains partial metadata rather than a page error.
+      }
+      incomplete ||= found;
+    }
+  }
+
+  const setupCfg = exactFile(files, "setup.cfg");
   if (setupCfg) {
     const meta = {};
     let inMetadata = false;
@@ -520,7 +611,7 @@ function readManifest(files, index) {
     incomplete ||= setupCfg;
   }
 
-  const setupPy = firstMatch(files, (path) => lname(path) === "setup.py");
+  const setupPy = exactFile(files, "setup.py");
   if (setupPy) {
     const meta = literalSetupMetadata(readText(index, setupPy));
     if (meta.name && meta.description) {
@@ -530,13 +621,13 @@ function readManifest(files, index) {
   }
 
   for (const candidate of ["go.mod", "gemfile", "composer.json"]) {
-    const found = firstMatch(files, (path) => lname(path) === candidate);
+    const found = exactFile(files, candidate);
     if (found) {
       incomplete ||= found;
     }
   }
 
-  return Boolean(incomplete), false, incomplete ?? "";
+  return [Boolean(incomplete), false, incomplete ?? ""];
 }
 
 function verdictFor(score) {
@@ -584,7 +675,7 @@ export function auditRepository({ files, contents, target = "public repository" 
       status,
       points,
       max_points: maxPoints,
-      evidence,
+      evidence: sanitizeEvidence(evidence),
       fix,
     });
   };
@@ -712,7 +803,7 @@ export function auditRepository({ files, contents, target = "public repository" 
       "pass",
       8,
       8,
-      sanitizeEvidence(`${readme}: ${runnableCommand}`, 120),
+      `${readme}: ${runnableCommand}`,
       "",
     );
   } else if (examplesFile) {
@@ -823,10 +914,7 @@ export function auditRepository({ files, contents, target = "public repository" 
   const workflowText = workflows
     .map((path) => readText(index, path))
     .join("\n");
-  if (
-    workflows.length &&
-    /^\s*(?:-\s*)?run:\s*\S+/m.test(workflowText)
-  ) {
+  if (workflows.length && WORKFLOW_RUN.test(workflowText)) {
     add(
       "ci",
       "Proof",
@@ -861,8 +949,10 @@ export function auditRepository({ files, contents, target = "public repository" 
     );
   }
 
-  const licenseFile = firstMatch(normalizedFiles, (path) =>
-    /^(?:license|licence|copying)/i.test(lname(path)),
+  const licenseFile = firstMatch(
+    normalizedFiles,
+    (path) =>
+      !path.includes("/") && /^(?:license|licence|copying)/i.test(lname(path)),
   );
   const kind = licenseFile
     ? licenseKind(readText(index, licenseFile))
@@ -1106,16 +1196,28 @@ export function prioritizedFixes(report) {
 
 function escapeMarkdownCell(value) {
   return String(value ?? "")
-    .replace(/\\/g, "\\\\")
-    .replace(/\|/g, "\\|")
-    .replace(/\r?\n/g, " ");
+    .replace(/\r?\n/g, " ")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/([\\`*_{}\[\]()#+\-.!|>:/?])/g, "\\$1");
+}
+
+function markdownCodeSpan(value) {
+  const text = sanitizeEvidence(value, 500);
+  let fence = "`";
+  while (text.includes(fence)) {
+    fence += "`";
+  }
+  const padding = text.startsWith("`") || text.endsWith("`") ? " " : "";
+  return `${fence}${padding}${text}${padding}${fence}`;
 }
 
 export function toMarkdown(report) {
   const rows = report.signals
     .map(
       (signal) =>
-        `| ${escapeMarkdownCell(signal.label)} | ${signal.status} | ${signal.points}/${signal.max_points} | ${escapeMarkdownCell(signal.evidence)} | ${escapeMarkdownCell(signal.fix || "-")} |`,
+        `| ${escapeMarkdownCell(signal.label)} | ${escapeMarkdownCell(signal.status)} | ${signal.points}/${signal.max_points} | ${escapeMarkdownCell(signal.evidence)} | ${escapeMarkdownCell(signal.fix || "-")} |`,
     )
     .join("\n");
   const fixes = prioritizedFixes(report);
@@ -1123,15 +1225,17 @@ export function toMarkdown(report) {
     ? fixes
         .map(
           (signal, index) =>
-            `${index + 1}. **${signal.label}** (${signal.status}, ${signal.points}/${signal.max_points}): ${signal.fix}`,
+            `${index + 1}. **${escapeMarkdownCell(signal.label)}** (${escapeMarkdownCell(signal.status)}, ${signal.points}/${signal.max_points}): ${escapeMarkdownCell(signal.fix)}`,
         )
         .join("\n")
     : "No mechanical gaps were detected. Treat the score as a lead for human review, not proof that the project or its claims are correct.";
 
   return `# ShipSkeptic browser preflight
 
-**Repository:** ${report.target}  
-**Mechanical score:** **${report.score}/${report.max_score}** - ${report.verdict}  
+**Repository:** ${markdownCodeSpan(report.target)}
+
+**Mechanical score:** **${report.score}/${report.max_score}** - ${report.verdict}
+
 **Signals:** ${report.counts.pass} pass, ${report.counts.warn} warn, ${report.counts.fail} fail
 
 > Browser preview: read-only against public GitHub files. No target repository code was executed. Anonymous GitHub API limits apply.

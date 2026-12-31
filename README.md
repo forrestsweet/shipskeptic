@@ -61,9 +61,10 @@ python3 -m unittest discover -s tests -v
 node --test tests/site.test.mjs
 ```
 
-The Python suite covers the local scanner, CLI, GitHub Action, redaction, and
-fixtures. The Node suite covers the browser audit engine and GitHub API client
-with mocked responses; it needs Node.js 20 or newer and no packages.
+The 32-test Python suite covers the local scanner, CLI, GitHub Action,
+redaction, and fixtures. The 24-test Node suite covers the browser audit
+engine and GitHub API client with mocked responses; it needs Node.js 20 or
+newer and no packages.
 
 ## Use as a GitHub Action
 
@@ -86,7 +87,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: shipskeptic
-        uses: forrestsweet/shipskeptic@v0.3.0
+        uses: forrestsweet/shipskeptic@v0.3.1
         with:
           path: "."
           min-score: 90
@@ -126,8 +127,9 @@ The score sums 13 deterministic checks for a maximum of 100 points:
 Project metadata is read without executing target code. Supported sources
 include `SKILL.md` frontmatter, `package.json`, `pyproject.toml`,
 `Cargo.toml`, plugin manifests, `setup.cfg`, and literal metadata in `setup.py`.
-An incomplete manifest remains partial credit and cannot hide a complete
-standard manifest elsewhere in the same repository.
+An incomplete root manifest remains partial credit and does not override a
+complete standard root manifest. Nested metadata files are ignored unless they
+are an explicit `.codex-plugin/plugin.json` path.
 
 Read the full [rubric](references/rubric.md) for partial-credit rules and the
 P0/P1/P2 interpretation used by a reviewer.

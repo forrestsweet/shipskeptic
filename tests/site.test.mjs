@@ -185,6 +185,27 @@ test("evidence redacts common secret shapes before display", () => {
   assert.match(output, /\[REDACTED\]/);
 });
 
+test("evidence redaction handles quoted and space-separated credentials", () => {
+  const values = [
+    "quoted-password-value",
+    "quoted-token-value",
+    "single-quoted-secret",
+    "json-secret-value",
+    "space-separated-key",
+  ];
+  const output = sanitizeEvidence(
+    'python3 demo.py --password="quoted-password-value" ' +
+      "--token='quoted-token-value' password='single-quoted-secret' " +
+      '"api_key": "json-secret-value" --api-key space-separated-key',
+    500,
+  );
+
+  for (const value of values) {
+    assert.doesNotMatch(output, new RegExp(value));
+  }
+  assert.ok(output.match(/\[REDACTED\]/g).length >= values.length);
+});
+
 test("Markdown parsers, license detection, and command detection match helpers", () => {
   const readme =
     "# Demo\n\nOverview.\n\n## Quickstart\n\n```bash\npython3 demo.py --check\n```\n";
@@ -197,10 +218,148 @@ test("Markdown parsers, license detection, and command detection match helpers",
   assert.equal(licenseKind("All rights reserved."), null);
 });
 
+test("heading parsing and demo URL detection handle hostile and short inputs", () => {
+  const noisy = `# a${" ".repeat(20_000)}z`;
+  assert.deepEqual(markdownHeadings(`${noisy}\n# Title ###`), [
+    `a${" ".repeat(20_000)}z`,
+    "Title",
+  ]);
+
+  const report = auditRepository({
+    files: ["README.md"],
+    contents: {
+      "README.md":
+        "# Demo\n\nA sufficiently long overview explains this repository and its intended visitor outcome.\n\nhttps://youtu.be/abc\n",
+    },
+  });
+  const visual = report.signals.find((signal) => signal.id === "visible_proof");
+  assert.equal(visual.status, "pass");
+});
+
+test("unclosed Markdown image markers do not become proof", () => {
+  const report = auditRepository({
+    files: ["README.md"],
+    contents: { "README.md": "![".repeat(5000) },
+  });
+  const visual = report.signals.find((signal) => signal.id === "visible_proof");
+  assert.equal(visual.status, "fail");
+  assert.equal(visual.points, 0);
+});
+
+test("signal evidence is sanitized and Markdown output escapes repository text", () => {
+  const token = `ghp_${"A".repeat(24)}`;
+  const readme = `# Escaping Fixture
+
+Escaping Fixture explains the repository in a sufficiently long opening paragraph for a cold visitor.
+
+## Quickstart ${token} <img src=https://evil.example/x> [click](https://evil.example)
+
+\`\`\`bash
+python3 demo.py
+\`\`\`
+`;
+  const report = auditRepository({
+    files: ["README.md"],
+    contents: { "README.md": readme },
+  });
+  const quickstart = report.signals.find(
+    (signal) => signal.id === "quickstart",
+  );
+  const markdown = toMarkdown(report);
+
+  assert.doesNotMatch(quickstart.evidence, /ghp_/);
+  assert.match(quickstart.evidence, /\[REDACTED\]/);
+  assert.doesNotMatch(markdown, /ghp_/);
+  assert.doesNotMatch(markdown, /<img/);
+  assert.match(markdown, /&lt;img/);
+  assert.doesNotMatch(markdown, /\[click\]\(https:\/\/evil\.example\)/);
+});
+
+test("nested skill metadata does not override an incomplete root manifest", () => {
+  const report = auditRepository({
+    files: ["package.json", "examples/SKILL.md"],
+    contents: {
+      "package.json": JSON.stringify({ name: "root-package" }),
+      "examples/SKILL.md":
+        "---\nname: example\ndescription: Nested example metadata.\n---\n",
+    },
+  });
+  const metadata = report.signals.find((signal) => signal.id === "metadata");
+
+  assert.equal(metadata.status, "warn");
+  assert.equal(metadata.evidence, "package.json");
+});
+
+test("manifest fields must contain non-empty strings", () => {
+  const emptyFixtures = [
+    ["pyproject.toml", 'name = ""\ndescription = ""\n'],
+    ["plugin.json", '{"name": "", "description": ""}\n'],
+  ];
+  for (const [manifest, content] of emptyFixtures) {
+    const report = auditRepository({
+      files: [manifest],
+      contents: { [manifest]: content },
+    });
+    const metadata = report.signals.find((signal) => signal.id === "metadata");
+    assert.equal(metadata.status, "warn");
+  }
+
+  const valid = auditRepository({
+    files: ["pyproject.toml"],
+    contents: {
+      "pyproject.toml":
+        '[project]\nname = "sample"\ndescription = "Read a sample project."\n',
+    },
+  });
+  assert.equal(
+    valid.signals.find((signal) => signal.id === "metadata").status,
+    "pass",
+  );
+});
+
+test("license families do not invent version numbers", () => {
+  assert.equal(licenseKind("Apache License"), "Apache");
+  assert.equal(licenseKind("Apache License Version 1.1"), "Apache-1.1");
+  assert.equal(licenseKind("Mozilla Public License"), "MPL");
+  assert.equal(
+    licenseKind("Mozilla Public License Version 1.1"),
+    "MPL-1.1",
+  );
+});
+
+test("a nested license does not mask a missing repository license", () => {
+  const report = auditRepository({
+    files: ["README.md", "examples/LICENSE"],
+    contents: {
+      "README.md": "# Demo\n\nA small public example.\n",
+      "examples/LICENSE":
+        "Permission is hereby granted, free of charge, to any person obtaining a copy.",
+    },
+  });
+  const license = report.signals.find((signal) => signal.id === "license");
+
+  assert.equal(license.status, "fail");
+  assert.equal(license.points, 0);
+  assert.equal(license.evidence, "No license file found");
+});
+
+test("workflow run detection does not consume a value from the next line", () => {
+  const report = auditRepository({
+    files: [".github/workflows/ci.yml"],
+    contents: {
+      ".github/workflows/ci.yml":
+        "name: ci\njobs:\n  test:\n    steps:\n      - run:\n\n        uses: actions/checkout@v4\n",
+    },
+  });
+  const ci = report.signals.find((signal) => signal.id === "ci");
+
+  assert.equal(ci.status, "warn");
+});
+
 test("fixes are ranked by available points and Markdown includes limits", () => {
   const report = {
     tool: "shipskeptic-browser-preview",
-    version: "0.3.0",
+    version: "0.3.1",
     target: "owner/repo",
     score: 28,
     max_score: 100,
@@ -247,9 +406,12 @@ test("content selection reads relevant files and caps workflow reads", () => {
     ".github/workflows/b.yaml",
     "CHANGELOG.md",
     "CONTRIBUTING.md",
+    "examples/LICENSE",
+    "examples/SKILL.md",
     "LICENSE",
     "README.md",
     "SKILL.md",
+    "package.json",
     "site/package.json",
   ];
   const selected = selectContentPaths(files);
@@ -257,7 +419,10 @@ test("content selection reads relevant files and caps workflow reads", () => {
   assert.ok(selected.paths.includes("README.md"));
   assert.ok(selected.paths.includes("LICENSE"));
   assert.ok(selected.paths.includes("SKILL.md"));
-  assert.ok(selected.paths.includes("site/package.json"));
+  assert.ok(selected.paths.includes("package.json"));
+  assert.ok(!selected.paths.includes("site/package.json"));
+  assert.ok(!selected.paths.includes("examples/SKILL.md"));
+  assert.ok(!selected.paths.includes("examples/LICENSE"));
   assert.ok(selected.paths.includes(".github/workflows/a.yml"));
   assert.equal(selected.omittedWorkflowCount, 0);
 });

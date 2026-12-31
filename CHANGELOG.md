@@ -2,6 +2,21 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.3.1 - 2026-12-31
+
+- Hardened evidence redaction and Markdown/HTML escaping for secret-like
+  arguments, hostile headings, images, links, and repository-controlled text.
+- Fixed command and workflow detection so whitespace patterns cannot cross
+  line boundaries or re-scan consumed input.
+- Removed pathological regular-expression backtracking from Markdown heading,
+  image, and URL parsing.
+- Restricted metadata and license discovery to repository-root manifests,
+  while preserving explicit `.codex-plugin/plugin.json` support.
+- Required manifest name and description fields to be non-empty strings.
+- Reported Apache and MPL versions only when the license text states one.
+- Bounded local and browser text reads to the configured byte/character limit.
+- Expanded verification to 32 Python tests and 24 dependency-free Node tests.
+
 ## 0.3.0 - 2026-12-31
 
 - Added a browser preview that audits public GitHub repositories against the

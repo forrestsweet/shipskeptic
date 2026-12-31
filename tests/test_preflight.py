@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -252,6 +253,178 @@ class ScanTests(unittest.TestCase):
         self.assertNotIn(token, runnable["evidence"])
         self.assertIn("[REDACTED]", runnable["evidence"])
 
+    def test_command_and_workflow_patterns_do_not_span_line_breaks(self) -> None:
+        self.assertIsNone(
+            preflight.COMMAND_HINT.match("\n" * 5000 + "python3 demo.py")
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write(
+                root,
+                ".github/workflows/ci.yml",
+                "name: ci\njobs:\n  test:\n    steps:\n"
+                "      - run:\n\n        uses: actions/checkout@v4\n",
+            )
+            report = preflight.scan(root)
+
+        ci = next(signal for signal in report["signals"] if signal["id"] == "ci")
+        self.assertEqual(ci["status"], "warn")
+
+    def test_secret_redaction_handles_quoted_and_space_separated_arguments(self) -> None:
+        values = (
+            "quoted-password-value",
+            "quoted-token-value",
+            "single-quoted-secret",
+            "json-secret-value",
+            "space-separated-key",
+        )
+        evidence = preflight.sanitize_evidence(
+            'python3 demo.py --password="quoted-password-value" '
+            "--token='quoted-token-value' password='single-quoted-secret' "
+            '"api_key": "json-secret-value" --api-key space-separated-key',
+            500,
+        )
+
+        for value in values:
+            self.assertNotIn(value, evidence)
+        self.assertGreaterEqual(evidence.count("[REDACTED]"), len(values))
+
+    def test_markdown_heading_parser_avoids_trailing_whitespace_backtracking(self) -> None:
+        noisy = "# a" + (" " * 20_000) + "z"
+        headings = preflight.markdown_headings(noisy + "\n# Title ###\n")
+
+        self.assertEqual(headings, ["a" + (" " * 20_000) + "z", "Title"])
+
+    def test_demo_url_detection_accepts_short_youtu_be_and_repeated_prefixes(self) -> None:
+        self.assertTrue(preflight.has_demo_url("Watch https://youtu.be/abc"))
+        self.assertFalse(preflight.has_demo_url("https://" * 10_000))
+
+    def test_unclosed_markdown_image_markers_do_not_count_as_visuals(self) -> None:
+        self.assertFalse(preflight.has_non_badge_visual("![" * 5000, []))
+
+    def test_heading_evidence_is_redacted_and_markdown_output_is_escaped(self) -> None:
+        token = "ghp_" + ("A" * 24)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write(
+                root,
+                "README.md",
+                "# Escaping Fixture\n\n"
+                "Escaping Fixture explains the repository in a sufficiently long "
+                "opening paragraph for a cold visitor.\n\n"
+                f"## Quickstart {token} <img src=https://evil.example/x> "
+                "[click](https://evil.example)\n\n"
+                "```bash\npython3 demo.py\n```\n",
+            )
+            report = preflight.scan(root)
+            markdown = preflight.to_markdown(report)
+
+        quickstart = next(
+            signal for signal in report["signals"] if signal["id"] == "quickstart"
+        )
+        self.assertNotIn(token, quickstart["evidence"])
+        self.assertIn("[REDACTED]", quickstart["evidence"])
+        self.assertNotIn(token, markdown)
+        self.assertNotIn("<img", markdown)
+        self.assertIn("&lt;img", markdown)
+        self.assertNotIn("[click](https://evil.example)", markdown)
+
+    def test_read_text_reads_only_the_requested_prefix(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "large.txt"
+            with path.open("wb") as handle:
+                handle.write(b"abcdefgh")
+                handle.truncate(10_000_000)
+            with mock.patch.object(
+                Path,
+                "read_bytes",
+                side_effect=AssertionError("read_bytes must not be called"),
+            ):
+                text = preflight.read_text(path, limit=8)
+
+        self.assertEqual(text, "abcdefgh")
+
+    def test_manifest_search_ignores_nested_skill_and_keeps_explicit_plugin(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write(root, "package.json", '{"name": "root-package"}\n')
+            write(
+                root,
+                "examples/SKILL.md",
+                "---\nname: example\ndescription: Nested example metadata.\n---\n",
+            )
+            report = preflight.scan(root)
+            metadata = next(
+                signal for signal in report["signals"] if signal["id"] == "metadata"
+            )
+            self.assertEqual(metadata["status"], "warn")
+            self.assertEqual(metadata["evidence"], "package.json")
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write(
+                root,
+                ".codex-plugin/plugin.json",
+                '{"name": "plugin-demo", "description": "Explicit plugin metadata."}\n',
+            )
+            report = preflight.scan(root)
+            metadata = next(
+                signal for signal in report["signals"] if signal["id"] == "metadata"
+            )
+            self.assertEqual(metadata["status"], "pass")
+            self.assertEqual(metadata["evidence"], ".codex-plugin/plugin.json")
+
+    def test_manifest_fields_must_have_nonempty_values(self) -> None:
+        fixtures = (
+            ("pyproject.toml", 'name = ""\ndescription = ""\n'),
+            (
+                "plugin.json",
+                '{"name": "", "description": ""}\n',
+            ),
+        )
+        for manifest, content in fixtures:
+            with self.subTest(manifest=manifest), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                write(root, manifest, content)
+                report = preflight.scan(root)
+                metadata = next(
+                    signal
+                    for signal in report["signals"]
+                    if signal["id"] == "metadata"
+                )
+                self.assertEqual(metadata["status"], "warn")
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write(
+                root,
+                "pyproject.toml",
+                '[project]\nname = "sample"\ndescription = "Read a sample project."\n',
+            )
+            report = preflight.scan(root)
+            metadata = next(
+                signal for signal in report["signals"] if signal["id"] == "metadata"
+            )
+            self.assertEqual(metadata["status"], "pass")
+
+    def test_nested_license_does_not_mask_a_missing_root_license(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write(
+                root,
+                "examples/LICENSE",
+                "Permission is hereby granted, free of charge, to any person "
+                "obtaining a copy of this software.\n",
+            )
+            report = preflight.scan(root)
+
+        license_signal = next(
+            signal for signal in report["signals"] if signal["id"] == "license"
+        )
+        self.assertEqual(license_signal["status"], "fail")
+        self.assertEqual(license_signal["points"], 0)
+        self.assertEqual(license_signal["evidence"], "No license file found")
+
     def test_missing_local_visual_does_not_count_as_proof(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -296,6 +469,17 @@ class HelperTests(unittest.TestCase):
             with self.subTest(expected=expected):
                 self.assertEqual(preflight.license_kind(text), expected)
         self.assertIsNone(preflight.license_kind("All rights reserved."))
+
+    def test_license_families_do_not_invent_versions(self) -> None:
+        self.assertEqual(preflight.license_kind("Apache License"), "Apache")
+        self.assertEqual(
+            preflight.license_kind("Apache License Version 1.1"), "Apache-1.1"
+        )
+        self.assertEqual(preflight.license_kind("Mozilla Public License"), "MPL")
+        self.assertEqual(
+            preflight.license_kind("Mozilla Public License Version 1.1"),
+            "MPL-1.1",
+        )
 
     def test_fenced_block_parser_tracks_languages(self) -> None:
         blocks = preflight.fenced_blocks(

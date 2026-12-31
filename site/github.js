@@ -208,8 +208,10 @@ export function selectContentPaths(files) {
     selected.add(readme);
   }
 
-  const license = ordered.find((path) =>
-    /^(?:license|licence|copying)/i.test(lowerBasename(path)),
+  const license = ordered.find(
+    (path) =>
+      !normalizedPath(path).includes("/") &&
+      /^(?:license|licence|copying)/i.test(lowerBasename(path)),
   );
   if (license) {
     selected.add(license);
@@ -218,9 +220,6 @@ export function selectContentPaths(files) {
   for (const manifestName of MANIFEST_NAMES) {
     const found = ordered.find((path) => {
       const normalized = normalizedPath(path).toLowerCase();
-      if (manifestName === "skill.md" || manifestName === "package.json") {
-        return lowerBasename(path) === manifestName;
-      }
       return normalized === manifestName;
     });
     if (found) {
