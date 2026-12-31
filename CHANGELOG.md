@@ -2,6 +2,25 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.4.18 - 2027-01-01
+
+- Expanded credential redaction for `SECRET_KEY_BASE`, Slack, OpenAI,
+  Stripe, GitLab, and dotted AWS configuration keys; failed closed for `eval`,
+  multiline `sh -c` operands, `sshpass` default or descriptor stdin, and
+  boolean `helm --password-stdin`; preserved credential redaction across shell
+  continuations and before Quickstart evidence prefixes are added.
+- Replaced repeated shell-continuation, inline-code, and sibling-section
+  rescans with linear state tracking so hostile Markdown can no longer drive
+  quadratic evidence generation.
+- Treated repository content as untrusted evidence in the bundled skill,
+  required exact contribution-heading word boundaries, limited release files
+  to the repository root and documentation directories, recognized Go, C#,
+  and Swift test conventions plus executable basenames, and warned without
+  echoing content when `.git/packed-refs` is truncated.
+- Expanded verification to 162 Python tests and 91 dependency-free Node tests.
+- Prepared with Codex/OpenAI assistance, with changes reviewed and verified
+  before release.
+
 ## 0.4.17 - 2027-01-01
 
 - Gated only tests that require POSIX root-anchored reads on unsupported
