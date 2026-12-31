@@ -2,13 +2,22 @@
 
 All notable changes to ShipSkeptic are documented here.
 
-## Unreleased
+## 0.4.5 - 2026-12-31
 
+- Redacted authorization and auth assignments, Docker and Podman login
+  passwords, nested shell substitutions, and continued credential arguments in
+  Python and browser evidence.
+- Anchored local reads to root-relative directories with no-follow checks so a
+  parent-directory symlink swap cannot read files outside the repository.
+- Replaced `git tag` subprocess calls with read-only parsing of
+  `.git/packed-refs` and `.git/refs/tags`, avoiding lazy fetches and configured
+  transports.
+- Made control-character filename regression coverage portable to Windows.
 - Added canonical, Open Graph, Twitter Card, and SoftwareApplication JSON-LD
   metadata to the public browser preview.
 - Added a sitemap, crawler rules, and a 1200 by 760 PNG share card rendered
   from the existing verified preflight output.
-- Expanded the dependency-free browser test suite to 40 tests.
+- Expanded verification to 60 Python tests and 44 dependency-free Node tests.
 
 ## 0.4.4 - 2026-12-31
 

@@ -1,4 +1,4 @@
-export const VERSION = "0.4.4";
+export const VERSION = "0.4.5";
 export const MAX_TEXT_BYTES = 262_144;
 
 const README_NAMES = new Set(["readme.md", "readme.rst", "readme.txt", "readme"]);
@@ -37,6 +37,19 @@ const DEMO_MARKERS = [
 ];
 const CONTROL_CHARACTERS =
   /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+const SECRET_NAMES =
+  "(?:authorization|auth|token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key)";
+const SECRET_ARGUMENT_PREFIX = new RegExp(
+  `(?:` +
+    `["']?--?${SECRET_NAMES}["']?(?:\\s*[:=]\\s*)` +
+    `|--?${SECRET_NAMES}\\s+` +
+    `|(?:^|\\s)(?:-u(?:=|\\s*)|--(?:proxy-)?user(?:=|\\s+))` +
+    `|["']?${SECRET_NAMES}["']?(?:\\s*[:=]\\s*)` +
+    `|[?&](?:access_token|token|key|secret|password|auth)=` +
+    `)`,
+  "gi",
+);
+const DOCKER_LOGIN = /\b(?:docker|podman)[^\S\r\n]+login\b/gi;
 const SECRET_PATTERNS = [
   {
     pattern: /\b(?:gh[pousr]_[A-Za-z0-9_]{10,}|github_pat_[A-Za-z0-9_]{20,})\b/g,
@@ -50,12 +63,12 @@ const SECRET_PATTERNS = [
   },
   {
     pattern:
-      /(["']?(?:--?)?(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key)["']?[^\S\r\n]*[:=][^\S\r\n]*)(?:(?:"(?:\\[^\r\n]|[^"\\\r\n])*"|'[^'\r\n]*'|\\[^\r\n]|[^\s"'\\;&|<>()])+)/gi,
+      /(["']?(?:--?)?(?:authorization|auth|token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key)["']?[^\S\r\n]*[:=][^\S\r\n]*)(?:(?:"(?:\\[^\r\n]|[^"\\\r\n])*"|'[^'\r\n]*'|\\[^\r\n]|[^\s"'\\;&|<>()])+)/gi,
     replacement: "$1[REDACTED]",
   },
   {
     pattern:
-      /(--?(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key)[^\S\r\n]+)(?:(?:"(?:\\[^\r\n]|[^"\\\r\n])*"|'[^'\r\n]*'|\\[^\r\n]|[^\s"'\\;&|<>()])+)/gi,
+      /(--?(?:authorization|auth|token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key)[^\S\r\n]+)(?:(?:"(?:\\[^\r\n]|[^"\\\r\n])*"|'[^'\r\n]*'|\\[^\r\n]|[^\s"'\\;&|<>()])+)/gi,
     replacement: "$1[REDACTED]",
   },
   {
@@ -402,11 +415,232 @@ function stripControlCharacters(value) {
   return String(value ?? "").replace(CONTROL_CHARACTERS, " ");
 }
 
+function shellContinuationLines(body) {
+  const normalized = String(body ?? "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n");
+  const logical = [];
+  let buffer = "";
+  for (const line of normalized.split("\n")) {
+    buffer += line;
+    const trailingBackslashes = (buffer.match(/\\+$/) ?? [""])[0].length;
+    if (trailingBackslashes % 2 === 1) {
+      buffer = buffer.slice(0, -1);
+      continue;
+    }
+    logical.push(buffer);
+    buffer = "";
+  }
+  if (buffer) {
+    logical.push(buffer);
+  }
+  return logical;
+}
+
+function consumeQuotedShell(text, start, quote) {
+  let index = start + 1;
+  while (index < text.length) {
+    const character = text[index];
+    if (character === "\\") {
+      if (index + 1 >= text.length) {
+        return [text.length, false];
+      }
+      index += 2;
+      continue;
+    }
+    if (character === quote) {
+      return [index + 1, true];
+    }
+    if (quote === '"' && character === "$" && text.startsWith("$(", index)) {
+      const [nextIndex, complete] = consumeCommandSubstitution(text, index);
+      if (!complete) {
+        return [text.length, false];
+      }
+      index = nextIndex;
+      continue;
+    }
+    if (quote === '"' && character === "`") {
+      const [nextIndex, complete] = consumeBacktick(text, index);
+      if (!complete) {
+        return [text.length, false];
+      }
+      index = nextIndex;
+      continue;
+    }
+    index += 1;
+  }
+  return [text.length, false];
+}
+
+function consumeBacktick(text, start) {
+  let index = start + 1;
+  while (index < text.length) {
+    const character = text[index];
+    if (character === "\\") {
+      if (index + 1 >= text.length) {
+        return [text.length, false];
+      }
+      index += 2;
+      continue;
+    }
+    if (character === "`") {
+      return [index + 1, true];
+    }
+    if (character === "$" && text.startsWith("$(", index)) {
+      const [nextIndex, complete] = consumeCommandSubstitution(text, index);
+      if (!complete) {
+        return [text.length, false];
+      }
+      index = nextIndex;
+      continue;
+    }
+    index += 1;
+  }
+  return [text.length, false];
+}
+
+function consumeCommandSubstitution(text, start) {
+  let index = start + 2;
+  let depth = 1;
+  while (index < text.length) {
+    const character = text[index];
+    if (character === "\\") {
+      if (index + 1 >= text.length) {
+        return [text.length, false];
+      }
+      index += 2;
+      continue;
+    }
+    if (character === "'" || character === '"') {
+      const [nextIndex, complete] = consumeQuotedShell(text, index, character);
+      if (!complete) {
+        return [text.length, false];
+      }
+      index = nextIndex;
+      continue;
+    }
+    if (character === "`") {
+      const [nextIndex, complete] = consumeBacktick(text, index);
+      if (!complete) {
+        return [text.length, false];
+      }
+      index = nextIndex;
+      continue;
+    }
+    if (character === "(") {
+      depth += 1;
+    } else if (character === ")") {
+      depth -= 1;
+      if (depth === 0) {
+        return [index + 1, true];
+      }
+    }
+    index += 1;
+  }
+  return [text.length, false];
+}
+
+function consumeShellArgument(text, start) {
+  let index = start;
+  while (index < text.length) {
+    const character = text[index];
+    if (" \t\r\n;&|<>()".includes(character)) {
+      break;
+    }
+    if (character === "\\") {
+      if (index + 1 >= text.length) {
+        return text.length;
+      }
+      index += 2;
+      continue;
+    }
+    if (character === "'" || character === '"') {
+      const [nextIndex, complete] = consumeQuotedShell(text, index, character);
+      if (!complete) {
+        return text.length;
+      }
+      index = nextIndex;
+      continue;
+    }
+    if (character === "$" && text.startsWith("$(", index)) {
+      const [nextIndex, complete] = consumeCommandSubstitution(text, index);
+      if (!complete) {
+        return text.length;
+      }
+      index = nextIndex;
+      continue;
+    }
+    if (character === "`") {
+      const [nextIndex, complete] = consumeBacktick(text, index);
+      if (!complete) {
+        return text.length;
+      }
+      index = nextIndex;
+      continue;
+    }
+    index += 1;
+  }
+  return index;
+}
+
+function redactSecretArguments(text) {
+  const pieces = [];
+  let cursor = 0;
+  let search = 0;
+  while (search < text.length) {
+    SECRET_ARGUMENT_PREFIX.lastIndex = search;
+    const match = SECRET_ARGUMENT_PREFIX.exec(text);
+    if (!match) {
+      break;
+    }
+    const valueStart = match.index + match[0].length;
+    const valueEnd = consumeShellArgument(text, valueStart);
+    if (valueEnd === valueStart) {
+      search = Math.max(valueStart, match.index + 1);
+      continue;
+    }
+    pieces.push(text.slice(cursor, valueStart), "[REDACTED]");
+    cursor = valueEnd;
+    search = valueEnd;
+  }
+  if (!pieces.length) {
+    return text;
+  }
+  pieces.push(text.slice(cursor));
+  return pieces.join("");
+}
+
+function redactDockerLoginPassword(text) {
+  let search = 0;
+  while (search < text.length) {
+    DOCKER_LOGIN.lastIndex = search;
+    const login = DOCKER_LOGIN.exec(text);
+    if (!login) {
+      return text;
+    }
+    const tail = text.slice(login.index + login[0].length);
+    const option =
+      /(?<![\w-])-p(?:[^\S\r\n]*=[^\S\r\n]*|[^\S\r\n]+|(?=[^\s-]))/.exec(
+        tail,
+      );
+    if (!option) {
+      search = login.index + login[0].length;
+      continue;
+    }
+    const passwordStart = login.index + login[0].length + option.index;
+    return `${text.slice(0, passwordStart)}[REDACTED]`;
+  }
+  return text;
+}
+
 export function sanitizeEvidence(text, limit = 180) {
-  let value = stripControlCharacters(text);
+  let value = shellContinuationLines(text).join(" ");
+  value = stripControlCharacters(value);
+  value = redactSecretArguments(value);
   for (const { pattern, replacement } of SECRET_PATTERNS) {
     value = value.replace(pattern, replacement);
   }
+  value = redactDockerLoginPassword(value);
   value = value.replace(/\s+/g, " ").trim();
   if (value.length > limit) {
     value = `${value.slice(0, Math.max(0, limit - 3)).trimEnd()}...`;
@@ -609,7 +843,7 @@ function commandLine(body, requireKnownCommand) {
     "then",
     "while",
   ]);
-  for (const rawLine of String(body ?? "").split(/\r?\n/)) {
+  for (const rawLine of shellContinuationLines(body)) {
     let line = rawLine.trim();
     if (!line || line.startsWith("#") || line.startsWith("//")) {
       continue;

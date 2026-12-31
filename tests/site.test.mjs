@@ -186,6 +186,18 @@ test("evidence redacts common secret shapes before display", () => {
   assert.match(output, /\[REDACTED\]/);
 });
 
+test("evidence redaction handles authorization and auth assignments", () => {
+  const output = sanitizeEvidence(
+    'AUTHORIZATION="Bearer authorization-secret" ' +
+      "--auth=auth-secret --author Alice",
+    500,
+  );
+
+  assert.doesNotMatch(output, /authorization-secret|auth-secret/);
+  assert.ok(output.match(/\[REDACTED\]/g).length >= 2);
+  assert.match(output, /--author Alice/);
+});
+
 test("evidence redaction handles quoted and space-separated credentials", () => {
   const values = [
     "quoted-password-value",
@@ -218,6 +230,76 @@ test("evidence redaction consumes compound shell arguments", () => {
   }
   assert.match(output, /\[REDACTED\]/);
   assert.ok(output.endsWith(" end"));
+});
+
+test("evidence redaction consumes shell substitutions and continuations", () => {
+  const cases = [
+    [
+      "python3 demo.py --password=$(printf synthetic-secret) end",
+      ["synthetic-secret"],
+    ],
+    [
+      'python3 demo.py --token="$(printf "%s" nested-secret)" end',
+      ["nested-secret"],
+    ],
+    [
+      'python3 demo.py --password="prefix\\\nsecret" end',
+      ["prefix", "secret"],
+    ],
+  ];
+
+  for (const [command, secrets] of cases) {
+    const output = sanitizeEvidence(command, 500);
+    for (const secret of secrets) {
+      assert.doesNotMatch(output, new RegExp(secret));
+    }
+    assert.match(output, /\[REDACTED\]/);
+    assert.ok(output.endsWith(" end"));
+  }
+});
+
+test("command selection preserves continued credential redaction", () => {
+  const report = auditRepository({
+    files: ["README.md"],
+    contents: {
+      "README.md":
+        "# Continued Command\n\n" +
+        "This project explains a continued shell command for a reviewer " +
+        "checking credential handling.\n\n" +
+        "## Quickstart\n\n" +
+        "```bash\n" +
+        'python3 demo.py --password="prefix\\\nsecret" --min-score 90\n' +
+        "```\n",
+    },
+  });
+  const runnable = report.signals.find(
+    (signal) => signal.id === "runnable_command",
+  );
+
+  assert.doesNotMatch(runnable.evidence, /prefix|secret/);
+  assert.match(runnable.evidence, /--min-score 90/);
+});
+
+test("docker and podman login passwords are redacted", () => {
+  const cases = [
+    [
+      "docker login -u alice -p synthetic-secret --email dev@example.com",
+      "synthetic-secret",
+    ],
+    ["podman login -u bob -p=attached-secret", "attached-secret"],
+    ["docker login -u carol -pglued-secret", "glued-secret"],
+  ];
+
+  for (const [command, secret] of cases) {
+    const output = sanitizeEvidence(command, 500);
+    assert.doesNotMatch(output, new RegExp(secret));
+    assert.match(output, /\[REDACTED\]/);
+  }
+
+  assert.equal(
+    sanitizeEvidence("docker run -p 8080:80 example/image", 500),
+    "docker run -p 8080:80 example/image",
+  );
 });
 
 test("sensitive HTTP headers redact remaining command text", () => {
@@ -962,7 +1044,7 @@ test("the public site exposes canonical, social, and crawler metadata", () => {
   assert.equal(application["@type"], "SoftwareApplication");
   assert.equal(application.url, canonical);
   assert.equal(application.image, socialImage);
-  assert.equal(application.softwareVersion, "0.4.4");
+  assert.equal(application.softwareVersion, "0.4.5");
   assert.match(robots, /^User-agent: \*$/m);
   assert.match(robots, /^Allow: \/$/m);
   assert.ok(robots.includes(`Sitemap: ${canonical}sitemap.xml`));
