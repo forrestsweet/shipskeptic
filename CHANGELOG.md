@@ -2,6 +2,23 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.4.19 - 2027-01-01
+
+- Expanded credential redaction for password-like environment names and
+  options, `npm --otp`, OpenSSL password arguments, `ssh-keygen -N`,
+  `helm registry login -p`, and `python -m twine`; preserved redaction across
+  `xargs` replacement markers and shell comments between pipeline stages.
+- Made reStructuredText comment handling and literal-marker scanning linear
+  while keeping real directives visible, prevented import-only Python test
+  files from earning verification credit, and allowed multiline fallback
+  commands to be selected and redacted as complete logical commands.
+- Failed closed when oversize README files exceed the safe read limit instead
+  of emitting an incomplete report, with explicit error output and exit status
+  `2`.
+- Expanded verification to 172 Python tests and 91 dependency-free Node tests.
+- Prepared with Codex/OpenAI assistance, with changes reviewed and verified
+  before release.
+
 ## 0.4.18 - 2027-01-01
 
 - Expanded credential redaction for `SECRET_KEY_BASE`, Slack, OpenAI,
