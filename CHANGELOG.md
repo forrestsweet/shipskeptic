@@ -2,6 +2,14 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.2.1 - 2026-12-31
+
+- Added read-only metadata detection for standard `setup.cfg` and `setup.py`
+  projects without importing or executing their code.
+- Recognized project-specific CLI examples in shell blocks while continuing
+  to ignore assignment-only placeholder blocks.
+- Added regression tests for both real-world false negatives.
+
 ## 0.2.0 - 2026-12-31
 
 - Added a composite GitHub Action with configurable repository path and

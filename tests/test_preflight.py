@@ -128,6 +128,74 @@ class ScanTests(unittest.TestCase):
         self.assertEqual(by_id["hygiene"]["status"], "warn")
         self.assertEqual(by_id["hygiene"]["points"], 2)
 
+    def test_setup_cfg_metadata_counts_for_standard_python_project(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write(
+                root,
+                "setup.cfg",
+                "[metadata]\nname = sample-tool\ndescription = Verify a sample project\n",
+            )
+            report = preflight.scan(root)
+
+        metadata = next(s for s in report["signals"] if s["id"] == "metadata")
+        self.assertEqual(metadata["status"], "pass")
+        self.assertEqual(metadata["points"], 8)
+        self.assertEqual(metadata["evidence"], "setup.cfg")
+
+    def test_setup_py_metadata_is_read_without_executing_the_file(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write(
+                root,
+                "setup.py",
+                "from setuptools import setup\n"
+                "raise RuntimeError('setup.py must not execute during a scan')\n"
+                "setup(name='sample-tool', description='Verify a sample project')\n",
+            )
+            report = preflight.scan(root)
+
+        metadata = next(s for s in report["signals"] if s["id"] == "metadata")
+        self.assertEqual(metadata["status"], "pass")
+        self.assertEqual(metadata["points"], 8)
+        self.assertEqual(metadata["evidence"], "setup.py")
+
+    def test_project_specific_cli_example_counts_as_runnable_command(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write(
+                root,
+                "README.md",
+                "# Sample CLI\n\n"
+                "Sample CLI demonstrates a project-specific executable in the "
+                "quickstart example.\n\n"
+                "## Quickstart\n\n"
+                "```bash\nhttps httpie.io/hello\n```\n",
+            )
+            report = preflight.scan(root)
+
+        runnable = next(s for s in report["signals"] if s["id"] == "runnable_command")
+        self.assertEqual(runnable["status"], "pass")
+        self.assertEqual(runnable["points"], 8)
+        self.assertIn("https httpie.io/hello", runnable["evidence"])
+
+    def test_assignment_only_shell_block_is_not_a_runnable_command(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write(
+                root,
+                "README.md",
+                "# Placeholder\n\n"
+                "This README contains a shell block but no executable example for "
+                "a visitor to run.\n\n"
+                "```bash\nSAMPLE_SETTING=enabled\n```\n",
+            )
+            report = preflight.scan(root)
+
+        runnable = next(s for s in report["signals"] if s["id"] == "runnable_command")
+        self.assertEqual(runnable["status"], "fail")
+        self.assertEqual(runnable["points"], 0)
+
     def test_scan_does_not_modify_repository(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

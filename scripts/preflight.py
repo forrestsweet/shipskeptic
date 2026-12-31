@@ -9,6 +9,7 @@ never edits the target repository.
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import os
 import posixpath
@@ -20,7 +21,7 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 MAX_TEXT_BYTES = 512_000
 SKIP_DIRS = {
     ".git",
@@ -230,18 +231,25 @@ def has_non_badge_visual(text: str, files: Iterable[str]) -> bool:
 
 def read_manifest(root: Path, files: list[str]) -> tuple[bool, bool, str]:
     """Return (manifest exists, name and description found, evidence)."""
+    incomplete: Optional[str] = None
+
     skill = first_match(files, lambda p: lname(p) == "skill.md")
     if skill:
         meta = frontmatter(read_text(root / skill))
         if meta.get("name") and meta.get("description"):
             return True, True, skill
+        incomplete = incomplete or skill
+
     package_json = first_match(files, lambda p: lname(p) == "package.json")
     if package_json:
         try:
             data = json.loads(read_text(root / package_json))
-            return True, bool(data.get("name") and data.get("description")), package_json
+            if data.get("name") and data.get("description"):
+                return True, True, package_json
         except (ValueError, TypeError, AttributeError):
-            return True, False, package_json
+            pass
+        incomplete = incomplete or package_json
+
     for candidate in ("pyproject.toml", "cargo.toml", "plugin.json", ".codex-plugin/plugin.json"):
         found = first_match(files, lambda p, c=candidate: p.lower() == c)
         if found:
@@ -251,12 +259,114 @@ def read_manifest(root: Path, files: list[str]) -> tuple[bool, bool, str]:
                 re.search(r'["\']?description["\']?\s*[:=]', text)
                 or re.search(r"^description\s*=", text, re.M)
             )
-            return True, has_name and has_desc, found
+            if has_name and has_desc:
+                return True, True, found
+            incomplete = incomplete or found
+
+    setup_cfg = first_match(files, lambda p: lname(p) == "setup.cfg")
+    if setup_cfg:
+        meta: dict[str, str] = {}
+        in_metadata = False
+        for raw_line in read_text(root / setup_cfg).splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith(("#", ";")):
+                continue
+            if line.startswith("[") and line.endswith("]"):
+                in_metadata = line[1:-1].strip().lower() == "metadata"
+                continue
+            if in_metadata and "=" in line:
+                key, value = line.split("=", 1)
+                normalized = key.strip().lower()
+                if normalized in {"name", "description"}:
+                    meta[normalized] = value.strip()
+        if meta.get("name") and meta.get("description"):
+            return True, True, setup_cfg
+        incomplete = incomplete or setup_cfg
+
+    setup_py = first_match(files, lambda p: lname(p) == "setup.py")
+    if setup_py:
+        meta = {}
+        try:
+            tree = ast.parse(read_text(root / setup_py))
+        except (SyntaxError, ValueError):
+            tree = None
+        if tree is not None:
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                function = node.func
+                is_setup = (
+                    isinstance(function, ast.Name) and function.id == "setup"
+                ) or (
+                    isinstance(function, ast.Attribute) and function.attr == "setup"
+                )
+                if not is_setup:
+                    continue
+                for keyword in node.keywords:
+                    if (
+                        keyword.arg in {"name", "description"}
+                        and isinstance(keyword.value, ast.Constant)
+                        and isinstance(keyword.value.value, str)
+                    ):
+                        meta[keyword.arg] = keyword.value.value.strip()
+                if meta.get("name") and meta.get("description"):
+                    break
+        if meta.get("name") and meta.get("description"):
+            return True, True, setup_py
+        incomplete = incomplete or setup_py
+
     for candidate in ("go.mod", "gemfile", "composer.json"):
         found = first_match(files, lambda p, c=candidate: lname(p) == c)
         if found:
-            return True, False, found
-    return False, False, ""
+            incomplete = incomplete or found
+    return bool(incomplete), False, incomplete or ""
+
+
+def command_line(body: str, require_known_command: bool) -> Optional[str]:
+    shell_keywords = {
+        "case",
+        "do",
+        "done",
+        "elif",
+        "else",
+        "esac",
+        "fi",
+        "for",
+        "function",
+        "if",
+        "then",
+        "while",
+    }
+    for raw_line in body.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith(("#", "//")):
+            continue
+        line = re.sub(r"^(?:\$\s+|>\s+)", "", line)
+        if require_known_command:
+            if COMMAND_HINT.match(line):
+                return line
+            continue
+        match = re.match(r"^([A-Za-z][A-Za-z0-9_.+-]*)(?:\s+(.+))?$", line)
+        if not match:
+            continue
+        executable = match.group(1)
+        arguments = (match.group(2) or "").strip()
+        if executable.lower() in shell_keywords or not arguments:
+            continue
+        return line
+    return None
+
+
+def first_runnable_command(blocks: Iterable[str]) -> Optional[str]:
+    for body in blocks:
+        found = command_line(body, require_known_command=True)
+        if found:
+            return found
+    for body in blocks:
+        found = command_line(body, require_known_command=False)
+        if found:
+            return found
+    return None
 
 
 def license_kind(text: str) -> Optional[str]:
@@ -372,10 +482,9 @@ def scan(root: Path) -> dict:
         add("quickstart", "First win", "Quickstart section with command", "fail", 0, 8, readme or "No README", "Show the shortest path from arrival to a first result.")
 
     # 4. Runnable command (8)
-    command_block = next((body for body in shell_blocks if COMMAND_HINT.search(body)), None)
+    runnable_command = first_runnable_command(shell_blocks)
     examples_file = first_match(files, lambda p: p.lower().startswith(("examples/", "example/", "samples/")) and not p.endswith("/"))
-    if command_block:
-        first_line = next((line.strip() for line in command_block.splitlines() if line.strip()), "command")
+    if runnable_command:
         add(
             "runnable_command",
             "First win",
@@ -383,7 +492,7 @@ def scan(root: Path) -> dict:
             "pass",
             8,
             8,
-            sanitize_evidence(f"{readme}: {first_line}", 120),
+            sanitize_evidence(f"{readme}: {runnable_command}", 120),
             "",
         )
     elif examples_file:

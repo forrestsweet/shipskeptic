@@ -71,7 +71,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: shipskeptic
-        uses: forrestsweet/shipskeptic@v0.2.0
+        uses: forrestsweet/shipskeptic@v0.2.1
         with:
           path: "."
           min-score: 90
@@ -107,6 +107,12 @@ The score sums 13 deterministic checks for a maximum of 100 points:
 | Trust | Support and private security route | 6 |
 | Trust | Changelog, releases file, or git tag | 5 |
 | Trust | `.gitignore` and `.editorconfig` | 5 |
+
+Project metadata is read without executing target code. Supported sources
+include `SKILL.md` frontmatter, `package.json`, `pyproject.toml`,
+`Cargo.toml`, plugin manifests, `setup.cfg`, and literal metadata in `setup.py`.
+An incomplete manifest remains partial credit and cannot hide a complete
+standard manifest elsewhere in the same repository.
 
 Read the full [rubric](references/rubric.md) for partial-credit rules and the
 P0/P1/P2 interpretation used by a reviewer.
