@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import {
   auditRepository,
   firstRunnableCommand,
+  frontmatter,
   licenseKind,
   markdownHeadings,
   parseRepositoryTarget,
@@ -206,6 +207,20 @@ test("evidence redaction handles quoted and space-separated credentials", () => 
   assert.ok(output.match(/\[REDACTED\]/g).length >= values.length);
 });
 
+test("evidence redaction handles comma values and HTTP credentials", () => {
+  const values = ["correct,horse", "alice:basic-secret", "bob:url-secret"];
+  const output = sanitizeEvidence(
+    "curl -u alice:basic-secret https://bob:url-secret@example.com/repo " +
+      "python3 demo.py --password=correct,horse",
+    500,
+  );
+
+  for (const value of values) {
+    assert.doesNotMatch(output, new RegExp(value));
+  }
+  assert.ok(output.match(/\[REDACTED\]/g).length >= values.length);
+});
+
 test("Markdown parsers, license detection, and command detection match helpers", () => {
   const readme =
     "# Demo\n\nOverview.\n\n## Quickstart\n\n```bash\npython3 demo.py --check\n```\n";
@@ -244,6 +259,48 @@ test("unclosed Markdown image markers do not become proof", () => {
   const visual = report.signals.find((signal) => signal.id === "visible_proof");
   assert.equal(visual.status, "fail");
   assert.equal(visual.points, 0);
+});
+
+test("broken Markdown and incomplete HTML images do not become proof", () => {
+  const broken = auditRepository({
+    files: ["README.md"],
+    contents: { "README.md": "![Output](docs/demo.svg" },
+  });
+  assert.equal(
+    broken.signals.find((signal) => signal.id === "visible_proof").status,
+    "fail",
+  );
+
+  const validMarkdown = auditRepository({
+    files: ["README.md", "docs/demo.svg"],
+    contents: {
+      "README.md": '![Output](docs/demo.svg "Real demo")',
+    },
+  });
+  assert.equal(
+    validMarkdown.signals.find((signal) => signal.id === "visible_proof").status,
+    "pass",
+  );
+
+  const hostile = auditRepository({
+    files: ["README.md"],
+    contents: { "README.md": "<img".repeat(5000) },
+  });
+  assert.equal(
+    hostile.signals.find((signal) => signal.id === "visible_proof").status,
+    "fail",
+  );
+
+  const validHtml = auditRepository({
+    files: ["README.md", "docs/demo.svg"],
+    contents: {
+      "README.md": '<img alt="Output" src="docs/demo.svg">',
+    },
+  });
+  assert.equal(
+    validHtml.signals.find((signal) => signal.id === "visible_proof").status,
+    "pass",
+  );
 });
 
 test("signal evidence is sanitized and Markdown output escapes repository text", () => {
@@ -317,6 +374,65 @@ test("manifest fields must contain non-empty strings", () => {
   );
 });
 
+test("TOML metadata requires non-empty string values", () => {
+  const invalid = [
+    "[project]\nname = false\ndescription = 123\n",
+    "[project]\nname = 123\ndescription = false\n",
+    '[project]\nname = ["sample"]\ndescription = "Real description."\n',
+    '[project]\nname = "sample"\ndescription = { text = "Real description." }\n',
+    '[project]\nname = "sample"\ndescription = """"""\n',
+  ];
+  for (const content of invalid) {
+    const report = auditRepository({
+      files: ["pyproject.toml"],
+      contents: { "pyproject.toml": content },
+    });
+    assert.equal(
+      report.signals.find((signal) => signal.id === "metadata").status,
+      "warn",
+    );
+  }
+
+  const valid = auditRepository({
+    files: ["pyproject.toml"],
+    contents: {
+      "pyproject.toml":
+        "[project]\nname = 'sample'\n" +
+        "description = '''A real multiline description.'''\n",
+    },
+  });
+  assert.equal(
+    valid.signals.find((signal) => signal.id === "metadata").status,
+    "pass",
+  );
+});
+
+test("frontmatter rejects empty YAML scalar and collection values", () => {
+  for (const value of ["null", "~", "false", "true", '""', "''", "[]", "{}"]) {
+    const meta = frontmatter(`---\nname: demo\ndescription: ${value}\n---\n`);
+    assert.equal(meta.description, "");
+  }
+
+  assert.equal(
+    frontmatter("---\nname: demo\ndescription: |\n  \n---\n").description,
+    "",
+  );
+  assert.equal(
+    frontmatter(
+      "---\nname: demo\ndescription: |\n" +
+        "  Review a repository before launch.\n---\n",
+    ).description,
+    "Review a repository before launch.",
+  );
+});
+
+test("relative executable paths count as runnable commands", () => {
+  assert.equal(
+    firstRunnableCommand(["./scripts/demo.sh --help\n"]),
+    "./scripts/demo.sh --help",
+  );
+});
+
 test("license families do not invent version numbers", () => {
   assert.equal(licenseKind("Apache License"), "Apache");
   assert.equal(licenseKind("Apache License Version 1.1"), "Apache-1.1");
@@ -356,10 +472,48 @@ test("workflow run detection does not consume a value from the next line", () =>
   assert.equal(ci.status, "warn");
 });
 
+test("workflow detection requires commands and reports the matching file", () => {
+  for (const workflow of [
+    "jobs:\n  test:\n    steps:\n      - run: # TODO\n",
+    'jobs:\n  test:\n    steps:\n      - run: ""\n',
+    "jobs:\n  test:\n    steps:\n      - run: ''\n",
+    "jobs:\n  test:\n    steps:\n      - run: null\n",
+    "jobs:\n  test:\n    steps:\n      - run: |\n          # comment only\n",
+  ]) {
+    const report = auditRepository({
+      files: [".github/workflows/ci.yml"],
+      contents: { ".github/workflows/ci.yml": workflow },
+    });
+    assert.equal(
+      report.signals.find((signal) => signal.id === "ci").status,
+      "warn",
+    );
+  }
+
+  const report = auditRepository({
+    files: [
+      ".github/workflows/a-reusable.yml",
+      ".github/workflows/b-test.yml",
+    ],
+    contents: {
+      ".github/workflows/a-reusable.yml":
+        "name: reusable\non: [push]\njobs:\n  call:\n" +
+        "    uses: example/repo/.github/workflows/ci.yml@main\n",
+      ".github/workflows/b-test.yml":
+        "name: test\non: [push]\njobs:\n  test:\n" +
+        "    runs-on: ubuntu-latest\n    steps:\n" +
+        "      - run: echo ready\n",
+    },
+  });
+  const ci = report.signals.find((signal) => signal.id === "ci");
+  assert.equal(ci.status, "pass");
+  assert.equal(ci.evidence, ".github/workflows/b-test.yml");
+});
+
 test("fixes are ranked by available points and Markdown includes limits", () => {
   const report = {
     tool: "shipskeptic-browser-preview",
-    version: "0.3.1",
+    version: "0.3.2",
     target: "owner/repo",
     score: 28,
     max_score: 100,

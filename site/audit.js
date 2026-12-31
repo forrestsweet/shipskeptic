@@ -1,4 +1,4 @@
-export const VERSION = "0.3.1";
+export const VERSION = "0.3.2";
 export const MAX_TEXT_BYTES = 262_144;
 
 const README_NAMES = new Set(["readme.md", "readme.rst", "readme.txt", "readme"]);
@@ -15,7 +15,10 @@ const SHELL_LANGS = new Set([
 ]);
 const COMMAND_HINT =
   /^(?:python3?|pipx?|uv|npm|npx|pnpm|yarn|bun|cargo|go|make|docker|git|curl|brew|apt|winget|deno|just)\b/;
-const WORKFLOW_RUN = /^[^\S\r\n]*(?:-[^\S\r\n]*)?run:[^\S\r\n]*\S/m;
+const WORKFLOW_RUN_KEY =
+  /^([^\S\r\n]*)(?:-[^\S\r\n]+)?(run):(.*)$/;
+const BLOCK_SCALAR =
+  /^[|>](?:[+-]?[1-9]?|[1-9]?[+-]?)[^\S\r\n]*(?:#.*)?$/;
 const TEST_COMMAND =
   /\b(?:pytest|python3?\s+-m\s+unittest|npm\s+test|pnpm\s+test|yarn\s+test|cargo\s+test|go\s+test|dotnet\s+test|mvn\s+test|gradle\s+test|make\s+test|just\s+test)\b/i;
 const DEMO_MARKERS = [
@@ -43,12 +46,22 @@ const SECRET_PATTERNS = [
   },
   {
     pattern:
-      /(["']?(?:--?)?(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key)["']?[^\S\r\n]*[:=][^\S\r\n]*)(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[^\s"',;]+)/gi,
+      /(["']?(?:--?)?(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key)["']?[^\S\r\n]*[:=][^\S\r\n]*)(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[^\s"']+)/gi,
     replacement: "$1[REDACTED]",
   },
   {
     pattern:
-      /(--?(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key)[^\S\r\n]+)(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[^\s"',;]+)/gi,
+      /(--?(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key)[^\S\r\n]+)(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[^\s"']+)/gi,
+    replacement: "$1[REDACTED]",
+  },
+  {
+    pattern:
+      /((?:^|[\s])(?:-u|--(?:proxy-)?user)(?:=|[^\S\r\n]+))(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"']+)/gim,
+    replacement: "$1[REDACTED]",
+  },
+  {
+    pattern:
+      /\b((?:https?|ssh|git|ftp):\/\/[^/\s"']*:[^/\s"']+)(?=@)/gi,
     replacement: "$1[REDACTED]",
   },
   {
@@ -170,29 +183,145 @@ export function parseRepositoryTarget(input) {
 }
 
 export function frontmatter(text) {
-  const source = String(text ?? "");
-  if (!source.startsWith("---\n")) {
+  const lines = String(text ?? "").split(/\r?\n/);
+  if (!lines.length || !/^---[ \t]*$/.test(lines[0])) {
     return {};
   }
-  const end = source.indexOf("\n---", 4);
+  const end = lines.findIndex(
+    (line, index) => index > 0 && /^---[ \t]*$/.test(line),
+  );
   if (end < 0) {
     return {};
   }
   const meta = {};
-  for (const line of source.slice(4, end).split("\n")) {
+  let index = 1;
+  while (index < end) {
+    const line = lines[index];
     if (!line.includes(":") || /^\s/.test(line)) {
+      index += 1;
       continue;
     }
     const pivot = line.indexOf(":");
     const key = line.slice(0, pivot).trim().toLowerCase();
-    const value = line
-      .slice(pivot + 1)
-      .trim()
-      .replace(/^(["'])(.*)\1$/, "$2")
-      .trim();
-    meta[key] = value;
+    const rawValue = line.slice(pivot + 1).trim();
+    if (BLOCK_SCALAR.test(rawValue)) {
+      const block = [];
+      index += 1;
+      while (index < end) {
+        const candidate = lines[index];
+        if (candidate.trim() && !/^[ \t]/.test(candidate)) {
+          break;
+        }
+        block.push(candidate);
+        index += 1;
+      }
+      const nonempty = block.filter((item) => item.trim());
+      if (nonempty.length) {
+        const indent = Math.min(
+          ...nonempty.map((item) => {
+            const match = /^[ \t]*/.exec(item);
+            return match ? match[0].length : 0;
+          }),
+        );
+        meta[key] = block
+          .map((item) => item.slice(indent))
+          .join("\n")
+          .trim();
+      } else {
+        meta[key] = "";
+      }
+      continue;
+    }
+    meta[key] = yamlScalarValue(rawValue);
+    index += 1;
   }
   return meta;
+}
+
+function plainYamlValue(raw) {
+  let value = raw.replace(/^[ \t]+/, "").replace(/[ \t]+$/, "");
+  if (!value || value.startsWith("#")) {
+    return "";
+  }
+  if (value[0] === "[" || value[0] === "{") {
+    return "";
+  }
+  for (let index = 0; index < value.length; index += 1) {
+    if (
+      value[index] === "#" &&
+      (index === 0 || /\s/.test(value[index - 1]))
+    ) {
+      value = value.slice(0, index).trimEnd();
+      break;
+    }
+  }
+  const lowered = value.toLowerCase();
+  if (
+    new Set([
+      "null",
+      "~",
+      "true",
+      "false",
+      ".nan",
+      ".inf",
+      "-.inf",
+      "+.inf",
+    ]).has(lowered)
+  ) {
+    return "";
+  }
+  if (
+    /^[-+]?(?:0|[1-9][0-9_]*)(?:\.[0-9_]+)?(?:[eE][-+]?[0-9_]+)?$/.test(
+      value,
+    )
+  ) {
+    return "";
+  }
+  return value;
+}
+
+function yamlScalarValue(raw) {
+  raw = raw.replace(/^[ \t]+/, "");
+  if (!raw || raw.startsWith("#")) {
+    return "";
+  }
+  if (raw.startsWith('"')) {
+    let escaped = false;
+    for (let index = 1; index < raw.length; index += 1) {
+      const character = raw[index];
+      if (escaped) {
+        escaped = false;
+      } else if (character === "\\") {
+        escaped = true;
+      } else if (character === '"') {
+        const fragment = raw.slice(0, index + 1);
+        let decoded;
+        try {
+          decoded = JSON.parse(fragment);
+        } catch {
+          decoded = fragment.slice(1, -1);
+        }
+        return typeof decoded === "string" && decoded.trim() ? decoded : "";
+      }
+    }
+    return "";
+  }
+  if (raw.startsWith("'")) {
+    let index = 1;
+    while (index < raw.length) {
+      if (raw[index] === "'") {
+        if (index + 1 < raw.length && raw[index + 1] === "'") {
+          index += 2;
+          continue;
+        }
+        const value = raw.slice(1, index).replace(/''/g, "'");
+        return value.trim() ? value : "";
+      }
+      index += 1;
+    }
+    return "";
+  }
+  return plainYamlValue(raw);
 }
 
 export function markdownHeadings(text) {
@@ -360,19 +489,25 @@ function hasNonBadgeVisual(text, files) {
     return Boolean(normalized && localFiles.has(normalized));
   };
 
-  for (const match of String(text ?? "").matchAll(
-    /!\[([^\[\]]*)\]\(([^)\s]+)/g,
+  const source = String(text ?? "");
+  for (const match of source.matchAll(
+    /!\[([^\[\]]*)\]\([ \t]*(?:<([^>\r\n]+)>|([^\s()]+))(?:[ \t]+(?:"[^"\r\n]*"|'[^'\r\n]*'))?[ \t]*\)/g,
   )) {
-    const marker = `${match[1]} ${match[2]}`.toLowerCase();
-    if (!isBadge(marker) && usable(match[2])) {
+    const url = match[2] ?? match[3];
+    const marker = `${match[1]} ${url}`.toLowerCase();
+    if (!isBadge(marker) && usable(url)) {
       return true;
     }
   }
 
-  for (const match of String(text ?? "").matchAll(
-    /<img\b[^>]*\bsrc=["']([^"']+)/gi,
-  )) {
-    if (!isBadge(match[1].toLowerCase()) && usable(match[1])) {
+  for (const match of source.matchAll(/<img\b[^<>]*>/gi)) {
+    const sourceMatch =
+      /\bsrc[ \t]*=[ \t]*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i.exec(match[0]);
+    if (!sourceMatch) {
+      continue;
+    }
+    const url = sourceMatch[1] ?? sourceMatch[2] ?? sourceMatch[3];
+    if (!isBadge(url.toLowerCase()) && usable(url)) {
       return true;
     }
   }
@@ -406,7 +541,8 @@ function commandLine(body, requireKnownCommand) {
       }
       continue;
     }
-    const match = /^([A-Za-z][A-Za-z0-9_.+-]*)(?:\s+(.+))?$/.exec(line);
+    const match =
+      /^([A-Za-z][A-Za-z0-9_.+-]*|\.{1,2}\/\S+)(?:\s+(.+))?$/.exec(line);
     if (!match) {
       continue;
     }
@@ -434,6 +570,41 @@ export function firstRunnableCommand(blocks) {
     }
   }
   return null;
+}
+
+function workflowHasRunnableStep(text) {
+  const lines = String(text ?? "").split(/\r?\n/);
+  for (let index = 0; index < lines.length; index += 1) {
+    const match = WORKFLOW_RUN_KEY.exec(lines[index]);
+    if (!match) {
+      continue;
+    }
+    const rawValue = match[3].replace(/^[ \t]+/, "");
+    if (BLOCK_SCALAR.test(rawValue)) {
+      const keyColumn = match[0].indexOf("run:");
+      let cursor = index + 1;
+      while (cursor < lines.length) {
+        const candidate = lines[cursor];
+        if (!candidate.trim()) {
+          cursor += 1;
+          continue;
+        }
+        const indentMatch = /^[ \t]*/.exec(candidate);
+        const indent = indentMatch ? indentMatch[0].length : 0;
+        if (indent <= keyColumn) {
+          break;
+        }
+        const content = candidate.trim();
+        if (content && !content.startsWith("#")) {
+          return true;
+        }
+        cursor += 1;
+      }
+    } else if (yamlScalarValue(rawValue)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function balancedCallBody(text, startIndex) {
@@ -512,14 +683,70 @@ function nonemptyObjectFields(data, fields) {
 }
 
 function tomlHasNonemptyField(text, field) {
-  const pattern = new RegExp(
-    `^[^\\S\\r\\n]*${field}[^\\S\\r\\n]*=[^\\S\\r\\n]*(?:"([^"\\r\\n]*)"|'([^'\\r\\n]*)'|([^\\s#]+))`,
-    "gmi",
-  );
-  for (const match of String(text ?? "").matchAll(pattern)) {
-    const value = match[1] ?? match[2] ?? match[3] ?? "";
-    if (value.trim()) {
-      return true;
+  const lines = String(text ?? "").split(/\r?\n/);
+  const escaped = field.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = new RegExp(`^[ \\t]*${escaped}[ \\t]*=[ \\t]*(.*)$`);
+  for (let index = 0; index < lines.length; index += 1) {
+    const match = pattern.exec(lines[index]);
+    if (!match) {
+      continue;
+    }
+    const raw = match[1].replace(/^[ \t]+/, "");
+    if (raw.startsWith('"""') || raw.startsWith("'''")) {
+      const delimiter = raw.slice(0, 3);
+      const remainder = raw.slice(3);
+      let value;
+      if (remainder.includes(delimiter)) {
+        value = remainder.split(delimiter, 1)[0];
+      } else {
+        const parts = [remainder];
+        let cursor = index + 1;
+        let found = false;
+        while (cursor < lines.length) {
+          const closing = lines[cursor].indexOf(delimiter);
+          if (closing >= 0) {
+            parts.push(lines[cursor].slice(0, closing));
+            index = cursor;
+            found = true;
+            break;
+          }
+          parts.push(lines[cursor]);
+          cursor += 1;
+        }
+        if (!found) {
+          continue;
+        }
+        value = parts.join("\n");
+      }
+      if (value.trim()) {
+        return true;
+      }
+    } else if (raw.startsWith('"')) {
+      let escapedQuote = false;
+      for (let cursor = 1; cursor < raw.length; cursor += 1) {
+        if (escapedQuote) {
+          escapedQuote = false;
+        } else if (raw[cursor] === "\\") {
+          escapedQuote = true;
+        } else if (raw[cursor] === '"') {
+          const fragment = raw.slice(0, cursor + 1);
+          let value;
+          try {
+            value = JSON.parse(fragment);
+          } catch {
+            value = fragment.slice(1, -1);
+          }
+          if (typeof value === "string" && value.trim()) {
+            return true;
+          }
+          break;
+        }
+      }
+    } else if (raw.startsWith("'")) {
+      const closing = raw.indexOf("'", 1);
+      if (closing >= 0 && raw.slice(1, closing).trim()) {
+        return true;
+      }
     }
   }
   return false;
@@ -911,10 +1138,10 @@ export function auditRepository({ files, contents, target = "public repository" 
       path.toLowerCase().startsWith(".github/workflows/") &&
       /\.(?:ya?ml)$/i.test(path),
   );
-  const workflowText = workflows
-    .map((path) => readText(index, path))
-    .join("\n");
-  if (workflows.length && WORKFLOW_RUN.test(workflowText)) {
+  const runnableWorkflow = workflows.find((path) =>
+    workflowHasRunnableStep(readText(index, path)),
+  );
+  if (runnableWorkflow) {
     add(
       "ci",
       "Proof",
@@ -922,7 +1149,7 @@ export function auditRepository({ files, contents, target = "public repository" 
       "pass",
       8,
       8,
-      workflows[0],
+      runnableWorkflow,
       "",
     );
   } else if (workflows.length) {

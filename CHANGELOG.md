@@ -2,6 +2,21 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.3.2 - 2026-12-31
+
+- Hardened credential redaction for comma-containing values, command-line
+  basic authentication, and URL user information.
+- Skipped special filesystem entries before collection and bounded reads to
+  regular files only.
+- Tightened Markdown and HTML image recognition so incomplete or malformed
+  tags do not become product evidence.
+- Parsed YAML frontmatter and TOML metadata values by type instead of treating
+  empty collections, booleans, numbers, and blank block scalars as strings.
+- Recognized relative executable paths such as `./scripts/demo.sh --help`.
+- Required CI run steps to contain a Boolean-true YAML value or executable
+  block content, and reported the workflow file that actually matched.
+- Expanded verification to 39 Python tests and 30 dependency-free Node tests.
+
 ## 0.3.1 - 2026-12-31
 
 - Hardened evidence redaction and Markdown/HTML escaping for secret-like
