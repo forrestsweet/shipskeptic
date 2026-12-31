@@ -441,6 +441,70 @@ test("license families do not invent version numbers", () => {
     licenseKind("Mozilla Public License Version 1.1"),
     "MPL-1.1",
   );
+  assert.equal(
+    licenseKind(
+      "Permission to use, copy, modify, and/or distribute this software " +
+        "for any purpose with or without fee is hereby granted, provided " +
+        "that the above copyright notice and this permission notice appear " +
+        "in all copies.",
+    ),
+    "ISC",
+  );
+  assert.equal(
+    licenseKind("GNU AFFERO GENERAL PUBLIC LICENSE\nVersion 3, 19 November 2007"),
+    "AGPL-3",
+  );
+  assert.equal(
+    licenseKind("GNU LESSER GENERAL PUBLIC LICENSE\nVersion 3, 29 June 2007"),
+    "LGPL-3",
+  );
+  assert.equal(
+    licenseKind("GNU LESSER GENERAL PUBLIC LICENSE\nVersion 2.1, February 1999"),
+    "LGPL-2.1",
+  );
+  assert.equal(licenseKind("Eclipse Public License - v 2.0"), "EPL-2.0");
+  assert.equal(
+    licenseKind("Boost Software License - Version 1.0 - August 17th, 2003"),
+    "BSL-1.0",
+  );
+  assert.equal(
+    licenseKind("The Artistic License 2.0\nCopyright (c) 2000-2006"),
+    "Artistic-2.0",
+  );
+  assert.equal(
+    licenseKind(
+      "Copyright (C) 1995-2024 Jean-loup Gailly and Mark Adler\n\n" +
+        "This software is provided 'as-is', without any express or implied " +
+        "warranty. In no event will the authors be held liable for any damages " +
+        "arising from the use of this software.\n\n" +
+        "Permission is granted to anyone to use this software for any purpose, " +
+        "including commercial applications, and to alter it and redistribute " +
+        "it freely, subject to the following restrictions:",
+    ),
+    "Zlib",
+  );
+});
+
+test("license family mentions do not override the title", () => {
+  const gplV2 =
+    "GNU GENERAL PUBLIC LICENSE\nVersion 2, June 1991\n\n" +
+    "Some other Free Software Foundation software is covered by the " +
+    "GNU Lesser General Public License instead.";
+  const gplV3 =
+    "GNU GENERAL PUBLIC LICENSE\nVersion 3, 29 June 2007\n\n" +
+    "The GNU Affero General Public License is a separate license.";
+  const eplV2 =
+    "Eclipse Public License - v 2.0\n\n" +
+    "Secondary License means either the GNU General Public License, " +
+    "Version 2.0, or any later versions of that license.";
+  const mplV2 =
+    "Mozilla Public License Version 2.0\n\n" +
+    "Secondary licenses include the GNU General Public License, " +
+    "Version 2.0, and the GNU Lesser General Public License, Version 2.1.";
+  assert.equal(licenseKind(gplV2), "GPL");
+  assert.equal(licenseKind(gplV3), "GPL");
+  assert.equal(licenseKind(eplV2), "EPL-2.0");
+  assert.equal(licenseKind(mplV2), "MPL-2.0");
 });
 
 test("a nested license does not mask a missing repository license", () => {
@@ -513,7 +577,7 @@ test("workflow detection requires commands and reports the matching file", () =>
 test("fixes are ranked by available points and Markdown includes limits", () => {
   const report = {
     tool: "shipskeptic-browser-preview",
-    version: "0.3.2",
+    version: "0.4.0",
     target: "owner/repo",
     score: 28,
     max_score: 100,

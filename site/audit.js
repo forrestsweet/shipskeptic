@@ -1,4 +1,4 @@
-export const VERSION = "0.3.2";
+export const VERSION = "0.4.0";
 export const MAX_TEXT_BYTES = 262_144;
 
 const README_NAMES = new Set(["readme.md", "readme.rst", "readme.txt", "readme"]);
@@ -408,11 +408,83 @@ export function sanitizeEvidence(text, limit = 180) {
 
 export function licenseKind(text) {
   const lowered = String(text ?? "").toLowerCase();
-  if (lowered.includes("permission is hereby granted, free of charge")) {
-    return "MIT";
+  const stripCharacters = " \t\r\n#*_`";
+  const headerLines = lowered
+    .slice(0, 2048)
+    .split(/\r?\n/)
+    .map((line) => {
+      let start = 0;
+      let end = line.length;
+      while (start < end && stripCharacters.includes(line[start])) {
+        start += 1;
+      }
+      while (end > start && stripCharacters.includes(line[end - 1])) {
+        end -= 1;
+      }
+      return line.slice(start, end).replace(/\s+/g, " ").toLowerCase();
+    })
+    .filter(Boolean);
+  const header = headerLines.join(" ");
+  const titleSuffix =
+    /^\s*(?:[-:,]\s*)?(?:(?:version|v)\.?\s*)?\d+(?:\.\d+)?(?:\b.*)?$/;
+
+  function hasTitle(marker) {
+    return headerLines.some((line) => {
+      const candidate = line.startsWith("the ") ? line.slice(4) : line;
+      if (!candidate.startsWith(marker)) {
+        return false;
+      }
+      const remainder = candidate.slice(marker.length);
+      return !remainder || titleSuffix.test(remainder);
+    });
+  }
+
+  function versionedFamily(marker, family) {
+    const escaped = marker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const version = header.match(
+      new RegExp(
+        `${escaped}(?:\\s*[-:,]\\s*|\\s+)(?:(?:version|v)\\.?\\s*)?([0-9]+(?:\\.[0-9]+)?)`,
+      ),
+    );
+    return version ? `${family}-${version[1]}` : family;
+  }
+
+  for (const [marker, family] of [
+    ["gnu affero general public license", "AGPL"],
+    ["gnu lesser general public license", "LGPL"],
+  ]) {
+    if (hasTitle(marker)) {
+      return versionedFamily(marker, family);
+    }
+  }
+  for (const [marker, family] of [
+    ["eclipse public license", "EPL"],
+    ["apache license", "Apache"],
+    ["mozilla public license", "MPL"],
+  ]) {
+    if (hasTitle(marker)) {
+      return versionedFamily(marker, family);
+    }
   }
   if (lowered.includes("gnu general public license")) {
     return "GPL";
+  }
+
+  if (hasTitle("boost software license")) {
+    return versionedFamily("boost software license", "BSL");
+  }
+  if (
+    lowered.includes(
+      "permission to use, copy, modify, and/or distribute this software",
+    ) &&
+    lowered.includes(
+      "provided that the above copyright notice and this permission notice",
+    )
+  ) {
+    return "ISC";
+  }
+  if (lowered.includes("permission is hereby granted, free of charge")) {
+    return "MIT";
   }
   if (lowered.includes("redistribution and use in source and binary forms")) {
     return "BSD";
@@ -424,19 +496,19 @@ export function licenseKind(text) {
   ) {
     return "Unlicense";
   }
-  for (const [marker, family] of [
-    ["apache license", "Apache"],
-    ["mozilla public license", "MPL"],
-  ]) {
-    if (!lowered.includes(marker)) {
-      continue;
-    }
-    const version = lowered.match(
-      new RegExp(
-        `${marker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[,\\s]+version[ \\t\\r\\n]+([0-9]+(?:\\.[0-9]+)?)`,
-      ),
-    );
-    return version ? `${family}-${version[1]}` : family;
+
+  if (hasTitle("artistic license")) {
+    return versionedFamily("artistic license", "Artistic");
+  }
+  if (
+    /this software is provided ['"]?as[- ]is['"]?,? without any express or implied/.test(
+      header,
+    ) &&
+    header.includes(
+      "permission is granted to anyone to use this software for any purpose",
+    )
+  ) {
+    return "Zlib";
   }
   return null;
 }

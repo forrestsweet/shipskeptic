@@ -87,7 +87,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: shipskeptic
-        uses: forrestsweet/shipskeptic@v0.3.2
+        uses: forrestsweet/shipskeptic@v0.4.0
         with:
           path: "."
           min-score: 90
@@ -123,6 +123,11 @@ The score sums 13 deterministic checks for a maximum of 100 points:
 | Trust | Support and private security route | 6 |
 | Trust | Changelog, releases file, or git tag | 5 |
 | Trust | `.gitignore` and `.editorconfig` | 5 |
+
+License detection recognizes common OSI-approved families including MIT, ISC,
+BSD, Apache, MPL, GPL, LGPL, AGPL, EPL, Boost, Artistic, Zlib, and Unlicense.
+It identifies AGPL, LGPL, Apache, MPL, EPL, Boost, and Artistic versions
+only when the text states one.
 
 Project metadata is read without executing target code. Supported sources
 include `SKILL.md` frontmatter, `package.json`, `pyproject.toml`,

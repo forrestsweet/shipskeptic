@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 
-VERSION = "0.3.2"
+VERSION = "0.4.0"
 MAX_TEXT_BYTES = 512_000
 SKIP_DIRS = {
     ".git",
@@ -630,10 +630,61 @@ def workflow_has_runnable_step(text: str) -> bool:
 
 def license_kind(text: str) -> Optional[str]:
     lowered = text.lower()
-    if "permission is hereby granted, free of charge" in lowered:
-        return "MIT"
+    header_lines = [
+        re.sub(r"\s+", " ", line.strip(" \t\r\n#*_`")).lower()
+        for line in lowered[:2048].splitlines()
+        if line.strip(" \t\r\n#*_`")
+    ]
+    header = " ".join(header_lines)
+    title_suffix = re.compile(
+        r"\s*(?:[-:,]\s*)?(?:(?:version|v)\.?\s*)?"
+        r"\d+(?:\.\d+)?(?:\b.*)?$"
+    )
+
+    def has_title(marker: str) -> bool:
+        for line in header_lines:
+            candidate = line[4:] if line.startswith("the ") else line
+            if not candidate.startswith(marker):
+                continue
+            remainder = candidate[len(marker) :]
+            if not remainder or title_suffix.fullmatch(remainder):
+                return True
+        return False
+
+    def versioned_family(marker: str, family: str) -> str:
+        version = re.search(
+            rf"{re.escape(marker)}(?:\s*[-:,]\s*|\s+)"
+            r"(?:(?:version|v)\.?\s*)?([0-9]+(?:\.[0-9]+)?)",
+            header,
+        )
+        return f"{family}-{version.group(1)}" if version else family
+
+    for marker, family in (
+        ("gnu affero general public license", "AGPL"),
+        ("gnu lesser general public license", "LGPL"),
+    ):
+        if has_title(marker):
+            return versioned_family(marker, family)
+    for marker, family in (
+        ("eclipse public license", "EPL"),
+        ("apache license", "Apache"),
+        ("mozilla public license", "MPL"),
+    ):
+        if has_title(marker):
+            return versioned_family(marker, family)
     if "gnu general public license" in lowered:
         return "GPL"
+
+    if has_title("boost software license"):
+        return versioned_family("boost software license", "BSL")
+    if (
+        "permission to use, copy, modify, and/or distribute this software" in lowered
+        and "provided that the above copyright notice and this permission notice"
+        in lowered
+    ):
+        return "ISC"
+    if "permission is hereby granted, free of charge" in lowered:
+        return "MIT"
     if "redistribution and use in source and binary forms" in lowered:
         return "BSD"
     if (
@@ -642,22 +693,18 @@ def license_kind(text: str) -> Optional[str]:
     ):
         return "Unlicense"
 
-    def versioned_family(marker: str, family: str) -> Optional[str]:
-        if marker not in lowered:
-            return None
-        version = re.search(
-            rf"{re.escape(marker)}[,\s]+version[ \t\r\n]+([0-9]+(?:\.[0-9]+)?)",
-            lowered,
+    if has_title("artistic license"):
+        return versioned_family("artistic license", "Artistic")
+    if (
+        re.search(
+            r"this software is provided ['\"]?as[- ]is['\"]?,?"
+            r" without any express or implied",
+            header,
         )
-        return f"{family}-{version.group(1)}" if version else family
-
-    for marker, family in (
-        ("apache license", "Apache"),
-        ("mozilla public license", "MPL"),
+        and "permission is granted to anyone to use this software for any purpose"
+        in header
     ):
-        result = versioned_family(marker, family)
-        if result:
-            return result
+        return "Zlib"
     return None
 
 

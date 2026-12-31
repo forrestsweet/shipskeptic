@@ -2,6 +2,17 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.4.0 - 2026-12-31
+
+- Recognized ISC, AGPL, LGPL, EPL, Boost Software License, Artistic, and Zlib
+  texts in both the Python and browser scanners.
+- Reported AGPL, LGPL, EPL, Boost, and Artistic versions only when stated by
+  the license text.
+- Prevented GPLv2 and GPLv3 references to LGPL or AGPL in their body text from
+  overriding the license title, and prevented Boost texts from being reported
+  as MIT.
+- Expanded verification to 40 Python tests and 31 dependency-free Node tests.
+
 ## 0.3.2 - 2026-12-31
 
 - Hardened credential redaction for comma-containing values, command-line
