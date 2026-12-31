@@ -1,6 +1,7 @@
 # ShipSkeptic
 
 [![GitHub Actions tests](https://github.com/forrestsweet/shipskeptic/actions/workflows/tests.yml/badge.svg)](https://github.com/forrestsweet/shipskeptic/actions/workflows/tests.yml)
+[![Live-Verified in Awesome AI Skills](https://img.shields.io/badge/Live_Verified-Awesome_AI_Skills-16a34a?style=flat-square&logo=github)](https://buttercannfly.github.io/awesome/ai-skills/)
 
 **A skeptical preflight for GitHub launches.** ShipSkeptic helps maintainers
 find the gaps a busy stranger sees in the first 30 seconds: unclear promises,
