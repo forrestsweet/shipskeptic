@@ -288,6 +288,25 @@ test("broken Markdown and incomplete HTML images do not become proof", () => {
     broken.signals.find((signal) => signal.id === "visible_proof").status,
     "fail",
   );
+  const nested = auditRepository({
+    files: ["README.md"],
+    contents: {
+      "README.md": "![Output](<https://example.com/a<b>)",
+    },
+  });
+  assert.equal(
+    nested.signals.find((signal) => signal.id === "visible_proof").status,
+    "fail",
+  );
+  const hostileNestedAngle = auditRepository({
+    files: ["README.md"],
+    contents: { "README.md": "![Output](<".repeat(20_000) },
+  });
+  assert.equal(
+    hostileNestedAngle.signals.find((signal) => signal.id === "visible_proof")
+      .status,
+    "fail",
+  );
 
   const validMarkdown = auditRepository({
     files: ["README.md", "docs/demo.svg"],
@@ -561,6 +580,10 @@ test("workflow detection requires commands and reports the matching file", () =>
     "jobs:\n  test:\n    steps:\n      - run: ''\n",
     "jobs:\n  test:\n    steps:\n      - run: null\n",
     "jobs:\n  test:\n    steps:\n      - run: |\n          # comment only\n",
+    "jobs:\n  call:\n    uses: example/repo/.github/workflows/ci.yml@main\n" +
+      "    env:\n      run: setting\n",
+    "jobs:\n  test:\n    steps:\n      - name: Demo\n" +
+      "        env:\n          run: setting\n",
   ]) {
     const report = auditRepository({
       files: [".github/workflows/ci.yml"],

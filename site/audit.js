@@ -1,4 +1,4 @@
-export const VERSION = "0.4.2";
+export const VERSION = "0.4.3";
 export const MAX_TEXT_BYTES = 262_144;
 
 const README_NAMES = new Set(["readme.md", "readme.rst", "readme.txt", "readme"]);
@@ -17,6 +17,8 @@ const COMMAND_HINT =
   /^(?:python3?|pipx?|uv|npm|npx|pnpm|yarn|bun|cargo|go|make|docker|git|curl|brew|apt|winget|deno|just)\b/;
 const WORKFLOW_RUN_KEY =
   /^([^\S\r\n]*)(?:-[^\S\r\n]+)?(run):(.*)$/;
+const WORKFLOW_KEY =
+  /^([^\S\r\n]*)(?:-[^\S\r\n]+)?([A-Za-z0-9_.-]+):(.*)$/;
 const BLOCK_SCALAR =
   /^[|>](?:[+-]?[1-9]?|[1-9]?[+-]?)[^\S\r\n]*(?:#.*)?$/;
 const TEST_COMMAND =
@@ -563,7 +565,7 @@ function hasNonBadgeVisual(text, files) {
 
   const source = String(text ?? "");
   for (const match of source.matchAll(
-    /!\[([^\[\]]*)\]\([ \t]*(?:<([^>\r\n]+)>|([^\s()]+))(?:[ \t]+(?:"[^"\r\n]*"|'[^'\r\n]*'))?[ \t]*\)/g,
+    /!\[([^\[\]]*)\]\([ \t]*(?:<([^<>\r\n]+)>|([^\s()]+))(?:[ \t]+(?:"[^"\r\n]*"|'[^'\r\n]*'))?[ \t]*\)/g,
   )) {
     const url = match[2] ?? match[3];
     const marker = `${match[1]} ${url}`.toLowerCase();
@@ -646,34 +648,68 @@ export function firstRunnableCommand(blocks) {
 
 function workflowHasRunnableStep(text) {
   const lines = String(text ?? "").split(/\r?\n/);
+  const stack = [];
+  let blockScalarColumn = null;
   for (let index = 0; index < lines.length; index += 1) {
-    const match = WORKFLOW_RUN_KEY.exec(lines[index]);
-    if (!match) {
+    const line = lines[index];
+    if (blockScalarColumn !== null) {
+      if (!line.trim()) {
+        continue;
+      }
+      const leading = /^[ \t]*/.exec(line);
+      const indent = leading ? leading[0].length : 0;
+      if (indent > blockScalarColumn) {
+        continue;
+      }
+      blockScalarColumn = null;
+    }
+
+    const keyMatch = WORKFLOW_KEY.exec(line);
+    if (!keyMatch) {
       continue;
     }
-    const rawValue = match[3].replace(/^[ \t]+/, "");
-    if (BLOCK_SCALAR.test(rawValue)) {
-      const keyColumn = match[0].indexOf("run:");
-      let cursor = index + 1;
-      while (cursor < lines.length) {
-        const candidate = lines[cursor];
-        if (!candidate.trim()) {
+    const key = keyMatch[2];
+    const keyColumn = keyMatch[0].indexOf(`${key}:`, keyMatch[1].length);
+    while (stack.length && stack[stack.length - 1][0] >= keyColumn) {
+      stack.pop();
+    }
+    const rawValue = keyMatch[3].replace(/^[ \t]+/, "");
+    const parents = stack.map((entry) => entry[1]);
+
+    const match = WORKFLOW_RUN_KEY.exec(lines[index]);
+    if (
+      match &&
+      key === "run" &&
+      parents[parents.length - 1] === "steps" &&
+      parents.includes("jobs")
+    ) {
+      if (BLOCK_SCALAR.test(rawValue)) {
+        let cursor = index + 1;
+        while (cursor < lines.length) {
+          const candidate = lines[cursor];
+          if (!candidate.trim()) {
+            cursor += 1;
+            continue;
+          }
+          const indentMatch = /^[ \t]*/.exec(candidate);
+          const indent = indentMatch ? indentMatch[0].length : 0;
+          if (indent <= keyColumn) {
+            break;
+          }
+          const content = candidate.trim();
+          if (content && !content.startsWith("#")) {
+            return true;
+          }
           cursor += 1;
-          continue;
         }
-        const indentMatch = /^[ \t]*/.exec(candidate);
-        const indent = indentMatch ? indentMatch[0].length : 0;
-        if (indent <= keyColumn) {
-          break;
-        }
-        const content = candidate.trim();
-        if (content && !content.startsWith("#")) {
-          return true;
-        }
-        cursor += 1;
+      } else if (yamlScalarValue(rawValue)) {
+        return true;
       }
-    } else if (yamlScalarValue(rawValue)) {
-      return true;
+    }
+
+    stack.push([keyColumn, key]);
+    if (BLOCK_SCALAR.test(rawValue)) {
+      blockScalarColumn = keyColumn;
     }
   }
   return false;

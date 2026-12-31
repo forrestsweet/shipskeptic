@@ -88,7 +88,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: shipskeptic
-        uses: forrestsweet/shipskeptic@v0.4.2
+        uses: forrestsweet/shipskeptic@v0.4.3
         with:
           path: "."
           min-score: 90

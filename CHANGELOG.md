@@ -2,6 +2,15 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.4.3 - 2026-12-31
+
+- Rejected nested angle brackets in Markdown image destinations, removing
+  quadratic scanning on malformed repeated image openers in both scanners.
+- Limited workflow `run` detection to step mappings under `jobs`, so settings
+  such as `env.run` are not reported as executable commands.
+- Added matching Python and browser regressions for hostile Markdown, reusable
+  workflows, and environment keys named `run`.
+
 ## 0.4.2 - 2026-12-31
 
 - Redacted URI user information for any scheme in Python and browser evidence,
