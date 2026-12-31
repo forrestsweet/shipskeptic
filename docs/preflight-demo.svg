@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="760" viewBox="0 0 1200 760" role="img" aria-labelledby="title desc">
+  <title id="title">ShipSkeptic preflight output</title>
+  <desc id="desc">Excerpt from a real local run scoring the ShipSkeptic repository 100 out of 100.</desc>
+  <rect width="1200" height="760" rx="16" fill="#0f172a"/>
+  <rect x="1" y="1" width="1198" height="758" rx="15" fill="none" stroke="#334155" stroke-width="2"/>
+  <circle cx="34" cy="34" r="7" fill="#ef4444"/>
+  <circle cx="58" cy="34" r="7" fill="#eab308"/>
+  <circle cx="82" cy="34" r="7" fill="#22c55e"/>
+  <text x="112" y="40" fill="#cbd5e1" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="17">forrestsweet / shipskeptic   main</text>
+  <line x1="22" y1="64" x2="1178" y2="64" stroke="#334155" stroke-width="1"/>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">
+    <text x="42" y="105" fill="#93c5fd" font-size="19">$ python3 scripts/preflight.py .</text>
+    <text x="42" y="145" fill="#f8fafc" font-size="23" font-weight="700">ShipSkeptic Preflight</text>
+    <text x="42" y="181" fill="#f8fafc" font-size="20">Mechanical score: <tspan fill="#4ade80" font-weight="700">100/100</tspan> - Launch-ready surface</text>
+    <text x="42" y="214" fill="#a7f3d0" font-size="18">13 pass  /  0 warn  /  0 fail</text>
+    <line x1="42" y1="238" x2="1158" y2="238" stroke="#334155" stroke-width="1"/>
+
+    <text x="58" y="273" fill="#4ade80" font-size="18">PASS</text><text x="145" y="273" fill="#e2e8f0" font-size="18">README with overview</text><text x="1065" y="273" fill="#cbd5e1" font-size="18" text-anchor="end">10/10</text>
+    <text x="58" y="307" fill="#4ade80" font-size="18">PASS</text><text x="145" y="307" fill="#e2e8f0" font-size="18">Scannable README</text><text x="1065" y="307" fill="#cbd5e1" font-size="18" text-anchor="end">6/6</text>
+    <text x="58" y="341" fill="#4ade80" font-size="18">PASS</text><text x="145" y="341" fill="#e2e8f0" font-size="18">Quickstart section with command</text><text x="1065" y="341" fill="#cbd5e1" font-size="18" text-anchor="end">8/8</text>
+    <text x="58" y="375" fill="#4ade80" font-size="18">PASS</text><text x="145" y="375" fill="#e2e8f0" font-size="18">Copy-paste command</text><text x="1065" y="375" fill="#cbd5e1" font-size="18" text-anchor="end">8/8</text>
+    <text x="58" y="409" fill="#4ade80" font-size="18">PASS</text><text x="145" y="409" fill="#e2e8f0" font-size="18">Product visual or live demo</text><text x="1065" y="409" fill="#cbd5e1" font-size="18" text-anchor="end">10/10</text>
+    <text x="58" y="443" fill="#4ade80" font-size="18">PASS</text><text x="145" y="443" fill="#e2e8f0" font-size="18">Verification path</text><text x="1065" y="443" fill="#cbd5e1" font-size="18" text-anchor="end">10/10</text>
+    <text x="58" y="477" fill="#4ade80" font-size="18">PASS</text><text x="145" y="477" fill="#e2e8f0" font-size="18">CI workflow</text><text x="1065" y="477" fill="#cbd5e1" font-size="18" text-anchor="end">8/8</text>
+    <text x="58" y="511" fill="#4ade80" font-size="18">PASS</text><text x="145" y="511" fill="#e2e8f0" font-size="18">Recognized license</text><text x="1065" y="511" fill="#cbd5e1" font-size="18" text-anchor="end">10/10</text>
+    <text x="58" y="545" fill="#4ade80" font-size="18">PASS</text><text x="145" y="545" fill="#e2e8f0" font-size="18">Project metadata</text><text x="1065" y="545" fill="#cbd5e1" font-size="18" text-anchor="end">8/8</text>
+    <text x="58" y="579" fill="#4ade80" font-size="18">PASS</text><text x="145" y="579" fill="#e2e8f0" font-size="18">Contribution path</text><text x="1065" y="579" fill="#cbd5e1" font-size="18" text-anchor="end">6/6</text>
+    <text x="58" y="613" fill="#4ade80" font-size="18">PASS</text><text x="145" y="613" fill="#e2e8f0" font-size="18">Support and security route</text><text x="1065" y="613" fill="#cbd5e1" font-size="18" text-anchor="end">6/6</text>
+    <text x="58" y="647" fill="#4ade80" font-size="18">PASS</text><text x="145" y="647" fill="#e2e8f0" font-size="18">Release evidence</text><text x="1065" y="647" fill="#cbd5e1" font-size="18" text-anchor="end">5/5</text>
+    <text x="58" y="681" fill="#4ade80" font-size="18">PASS</text><text x="145" y="681" fill="#e2e8f0" font-size="18">Repository hygiene</text><text x="1065" y="681" fill="#cbd5e1" font-size="18" text-anchor="end">5/5</text>
+
+    <line x1="42" y1="704" x2="1158" y2="704" stroke="#334155" stroke-width="1"/>
+    <text x="42" y="732" fill="#94a3b8" font-size="16">Read-only surface scan. Product quality, truthfulness, and first-run usability still require review.</text>
+  </g>
+</svg>
