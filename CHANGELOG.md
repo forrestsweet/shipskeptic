@@ -2,6 +2,29 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.4.14 - 2027-01-01
+
+- Pinned the repository root descriptor for the full local scan and made the
+  directory walker iterative, preventing ancestor symlink swaps from redirecting
+  reads and keeping descriptor use bounded in wide repository trees.
+- Replaced overlapping TOML assignment scans and rescanning quote/identifier
+  paths with linear parsing so hostile README and manifest content cannot stall
+  evidence generation.
+- Expanded shell credential redaction for arbitrary npm registries, decoded
+  environment assignments, decoded MySQL/MariaDB attached passwords, `sshpass`,
+  `exec` wrappers, GitHub CLI token login, unresolved pipeline sinks, shell
+  groups, and wrapped password-stdin children.
+- Recognized valid Markdown Setext headings while excluding thematic breaks,
+  lists, indentation, block quotes, and fenced examples; excluded HTML comments,
+  fenced bodies, and unclosed blocks from prose and visible-proof evidence while
+  preserving reStructuredText image and figure detection.
+- Restricted test-file shortcuts to executable code extensions, documented every
+  scanner partial-credit value and verdict threshold for evidence-only manual
+  scoring, and expanded verification to 134 Python tests and 81 dependency-free
+  Node tests.
+- Prepared with Codex/OpenAI assistance, with changes reviewed and verified
+  before release.
+
 ## 0.4.13 - 2026-12-31
 
 - Expanded local and browser shell parsing with bounded nesting, quoted and
