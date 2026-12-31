@@ -41,6 +41,18 @@ function normalizedPath(path) {
     .replace(/^\/+/, "");
 }
 
+function isProjectLicenseFile(path) {
+  const normalized = normalizedPath(path);
+  if (normalized.includes("/")) {
+    return false;
+  }
+  const name = lowerBasename(normalized);
+  return (
+    /^(?:license|licence|copying)/i.test(name) &&
+    !/(?:^|[._-])third[._-]?party(?:[._-]|$)/i.test(name)
+  );
+}
+
 async function readErrorPayload(response) {
   try {
     const payload = await response.json();
@@ -208,11 +220,7 @@ export function selectContentPaths(files) {
     selected.add(readme);
   }
 
-  const license = ordered.find(
-    (path) =>
-      !normalizedPath(path).includes("/") &&
-      /^(?:license|licence|copying)/i.test(lowerBasename(path)),
-  );
+  const license = ordered.find(isProjectLicenseFile);
   if (license) {
     selected.add(license);
   }
@@ -227,11 +235,14 @@ export function selectContentPaths(files) {
     }
   }
 
-  const workflows = ordered.filter(
-    (path) =>
-      path.toLowerCase().startsWith(".github/workflows/") &&
-      /\.(?:ya?ml)$/i.test(path),
-  );
+  const workflows = ordered.filter((path) => {
+    const normalized = normalizedPath(path).toLowerCase();
+    if (!normalized.startsWith(".github/workflows/")) {
+      return false;
+    }
+    const remainder = normalized.slice(".github/workflows/".length);
+    return !remainder.includes("/") && /\.(?:ya?ml)$/.test(remainder);
+  });
   for (const workflow of workflows.slice(0, MAX_WORKFLOWS)) {
     selected.add(workflow);
   }

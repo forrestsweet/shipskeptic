@@ -6,7 +6,7 @@ Security fixes are provided for the latest released minor version.
 
 | Version | Supported |
 | --- | --- |
-| 0.1.x | Yes |
+| 0.4.x | Yes |
 
 ## Reporting a vulnerability
 
@@ -33,7 +33,9 @@ boundaries are:
 - no traversal of symbolic links under the target root;
 - bounded reads for relevant text files;
 - redaction of common secret-like strings from command evidence;
-- one optional read-only Git command: `git tag --list`.
+- no subprocesses and no Git invocation; tag refs are read directly from
+  `.git/packed-refs` and `.git/refs/tags` with the same root-anchored,
+  no-follow file reads.
 
 Reviewing an untrusted repository still involves parsing its text. Use a
 disposable environment when the content or local toolchain is not trusted.

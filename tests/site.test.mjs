@@ -337,6 +337,52 @@ test("curl short options redact attached credentials", () => {
   assert.match(output, /--username keep-me/);
 });
 
+test("command-specific credentials redact without ordinary flag false positives", () => {
+  const cases = [
+    [
+      "curl --oauth2-bearer oauth-secret https://example.com",
+      "oauth-secret",
+    ],
+    [
+      "curl --proxy-user alice:proxy-secret https://example.com",
+      "proxy-secret",
+    ],
+    [
+      "curl --http-password http-secret https://example.com",
+      "http-secret",
+    ],
+    [
+      "docker --context staging login -u alice -p container-secret",
+      "container-secret",
+    ],
+    ["mysql -u root -pGluedSecret", "GluedSecret"],
+  ];
+  for (const [command, secret] of cases) {
+    const output = sanitizeEvidence(command, 500);
+    assert.doesNotMatch(output, new RegExp(secret));
+    assert.match(output, /\[REDACTED\]/);
+  }
+
+  for (const ordinary of [
+    "pip install -U requests",
+    "pip install --user shipskeptic",
+    "git push -u origin main",
+  ]) {
+    assert.equal(sanitizeEvidence(ordinary, 500), ordinary);
+  }
+});
+
+test("deeply nested shell arguments fail closed", () => {
+  const command =
+    'python3 demo.py --token="' +
+    '$("'.repeat(20_000) +
+    "nested-secret" +
+    '")'.repeat(20_000) +
+    '" end';
+
+  assert.equal(sanitizeEvidence(command, 500), "[REDACTED]");
+});
+
 test("evidence redaction handles comma values and HTTP credentials", () => {
   const values = ["correct,horse", "alice:basic-secret", "bob:url-secret"];
   const output = sanitizeEvidence(
@@ -414,6 +460,49 @@ test("heading parsing and demo URL detection handle hostile and short inputs", (
   });
   const visual = report.signals.find((signal) => signal.id === "visible_proof");
   assert.equal(visual.status, "pass");
+});
+
+test("demo URL detection rejects badges, status links, and partial demo terms", () => {
+  for (const rejected of [
+    "https://img.shields.io/badge/demo-live-green",
+    "https://github.com/owner/repo/actions/workflows/ci.yml/badge.svg",
+    "https://example.com/demographic-report",
+    "https://example.com/demolition",
+    "https://demonstration.example/path",
+  ]) {
+    const report = auditRepository({
+      files: ["README.md"],
+      contents: {
+        "README.md":
+          "# Demo\n\nA sufficiently long overview explains this repository and its intended visitor outcome.\n\n" +
+          rejected +
+          "\n",
+      },
+    });
+    const visual = report.signals.find(
+      (signal) => signal.id === "visible_proof",
+    );
+    assert.equal(visual.status, "fail", rejected);
+  }
+
+  for (const accepted of [
+    "https://demo.example.com",
+    "https://example.com/playground/try",
+  ]) {
+    const report = auditRepository({
+      files: ["README.md"],
+      contents: {
+        "README.md":
+          "# Demo\n\nA sufficiently long overview explains this repository and its intended visitor outcome.\n\n" +
+          accepted +
+          "\n",
+      },
+    });
+    const visual = report.signals.find(
+      (signal) => signal.id === "visible_proof",
+    );
+    assert.equal(visual.status, "pass", accepted);
+  }
 });
 
 test("unclosed Markdown image markers do not become proof", () => {
@@ -683,6 +772,18 @@ test("license families do not invent version numbers", () => {
   );
 });
 
+test("license detection normalizes newline-separated ISC text", () => {
+  assert.equal(
+    licenseKind(
+      "Permission to use, copy, modify, and/or distribute this software\n" +
+        "for any purpose with or without fee is hereby granted, provided\n" +
+        "that the above copyright notice and this permission notice\n" +
+        "appear in all copies.",
+    ),
+    "ISC",
+  );
+});
+
 test("license family mentions do not override the title", () => {
   const gplV2 =
     "GNU GENERAL PUBLIC LICENSE\nVersion 2, June 1991\n\n" +
@@ -742,6 +843,111 @@ test("a nested license does not mask a missing repository license", () => {
   assert.equal(license.status, "fail");
   assert.equal(license.points, 0);
   assert.equal(license.evidence, "No license file found");
+});
+
+test("a third-party license notice does not mask a missing project license", () => {
+  const report = auditRepository({
+    files: ["LICENSE-THIRD-PARTY.txt"],
+    contents: {
+      "LICENSE-THIRD-PARTY.txt":
+        "Permission is hereby granted, free of charge, to any person obtaining a copy.",
+    },
+  });
+  const license = report.signals.find((signal) => signal.id === "license");
+
+  assert.equal(license.status, "fail");
+  assert.equal(license.evidence, "No license file found");
+});
+
+test("quickstart does not borrow shell blocks from a later section", () => {
+  const report = auditRepository({
+    files: ["README.md"],
+    contents: {
+      "README.md":
+        "# Project\n\n" +
+        "This project explains a real outcome for a visitor who is trying it for the first time.\n\n" +
+        "## Quickstart\n\n" +
+        "Read the setup notes below before continuing.\n\n" +
+        "## Reference\n\n" +
+        "```bash\npython3 demo.py\n```\n",
+    },
+  });
+  const quickstart = report.signals.find(
+    (signal) => signal.id === "quickstart",
+  );
+
+  assert.equal(quickstart.status, "warn");
+  assert.equal(quickstart.points, 4);
+});
+
+test("nested workflow directories and fixture files are not positive evidence", () => {
+  const report = auditRepository({
+    files: [
+      "README.md",
+      ".github/workflows/archive/old.yml",
+      "tests/README.md",
+      "tests/fixtures/test_fixture.py",
+      "tests/fixtures/output.png",
+    ],
+    contents: {
+      "README.md":
+        "# Fixture\n\nA project without a documented verification path.\n",
+      ".github/workflows/archive/old.yml":
+        "jobs:\n  test:\n    steps:\n      - run: echo old\n",
+      "tests/README.md": "Testing notes, not an executable check.\n",
+      "tests/fixtures/test_fixture.py": "import unittest\n",
+      "tests/fixtures/output.png": "not a code test\n",
+    },
+  });
+  const ci = report.signals.find((signal) => signal.id === "ci");
+  const verification = report.signals.find(
+    (signal) => signal.id === "verification",
+  );
+
+  assert.equal(ci.status, "fail");
+  assert.equal(ci.points, 0);
+  assert.equal(verification.status, "fail");
+  assert.equal(verification.points, 0);
+});
+
+test("source file names starting with Security do not satisfy support evidence", () => {
+  const report = auditRepository({
+    files: ["README.md", "src/main/SecurityConfig.java"],
+    contents: {
+      "README.md":
+        "# Source Fixture\n\nA project with no documented help route.\n",
+      "src/main/SecurityConfig.java": "final class SecurityConfig {}\n",
+    },
+  });
+  const support = report.signals.find((signal) => signal.id === "support");
+
+  assert.equal(support.status, "fail");
+  assert.equal(support.points, 0);
+});
+
+test("TOML metadata requires accepted sections and deep JSON does not crash", () => {
+  const scoped = auditRepository({
+    files: ["pyproject.toml"],
+    contents: {
+      "pyproject.toml":
+        '[tool.notes]\nname = "sample"\ndescription = "Not project metadata."\n',
+    },
+  });
+  assert.equal(
+    scoped.signals.find((signal) => signal.id === "metadata").status,
+    "warn",
+  );
+
+  const deepArray = `${"[".repeat(50_000)}${"]".repeat(50_000)}`;
+  const deep = auditRepository({
+    files: ["package.json"],
+    contents: {
+      "package.json": `{"name": ${deepArray}}\n`,
+    },
+  });
+  const metadata = deep.signals.find((signal) => signal.id === "metadata");
+  assert.equal(metadata.status, "warn");
+  assert.equal(metadata.points, 4);
 });
 
 test("workflow run detection does not consume a value from the next line", () => {
@@ -847,11 +1053,13 @@ test("content selection reads relevant files and caps workflow reads", () => {
     ".editorconfig",
     ".github/workflows/a.yml",
     ".github/workflows/b.yaml",
+    ".github/workflows/archive/old.yml",
     "CHANGELOG.md",
     "CONTRIBUTING.md",
     "examples/LICENSE",
     "examples/SKILL.md",
     "LICENSE",
+    "LICENSE-THIRD-PARTY.txt",
     "README.md",
     "SKILL.md",
     "package.json",
@@ -861,11 +1069,13 @@ test("content selection reads relevant files and caps workflow reads", () => {
 
   assert.ok(selected.paths.includes("README.md"));
   assert.ok(selected.paths.includes("LICENSE"));
+  assert.ok(!selected.paths.includes("LICENSE-THIRD-PARTY.txt"));
   assert.ok(selected.paths.includes("SKILL.md"));
   assert.ok(selected.paths.includes("package.json"));
   assert.ok(!selected.paths.includes("site/package.json"));
   assert.ok(!selected.paths.includes("examples/SKILL.md"));
   assert.ok(!selected.paths.includes("examples/LICENSE"));
+  assert.ok(!selected.paths.includes(".github/workflows/archive/old.yml"));
   assert.ok(selected.paths.includes(".github/workflows/a.yml"));
   assert.equal(selected.omittedWorkflowCount, 0);
 });
@@ -1045,7 +1255,7 @@ test("the public site exposes canonical, social, and crawler metadata", () => {
   assert.equal(application["@type"], "SoftwareApplication");
   assert.equal(application.url, canonical);
   assert.equal(application.image, socialImage);
-  assert.equal(application.softwareVersion, "0.4.7");
+  assert.equal(application.softwareVersion, "0.4.8");
   assert.match(robots, /^User-agent: \*$/m);
   assert.match(robots, /^Allow: \/$/m);
   assert.ok(robots.includes(`Sitemap: ${canonical}sitemap.xml`));

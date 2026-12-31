@@ -2,6 +2,25 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.4.8 - 2026-12-31
+
+- Hardened credential redaction in Python and browser evidence for
+  command-specific options, URI user information, container logins, database
+  passwords, and deeply nested shell input.
+- Tightened evidence boundaries so badges, partial demo terms, nested
+  workflows, fixture files, third-party license notices, unrelated support
+  files, and commands from later README sections do not create false passes.
+- Anchored local reads and fallback directory checks, rejected followed
+  symbolic links and replaced parents, and warned when `.git` points to an
+  external git directory.
+- Required accepted metadata sections, normalized line-wrapped ISC license
+  text, and bounded malformed JSON handling without crashing either scanner.
+- Clarified that the browser preview requires user initiation and explicit
+  permission before repository information is sent to an external service,
+  and updated the security policy to describe direct tag-ref reads without
+  Git subprocesses.
+- Expanded verification to 74 Python tests and 56 dependency-free Node tests.
+
 ## 0.4.7 - 2026-12-31
 
 - Added a one-click bundled example to the browser preview so first-time

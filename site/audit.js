@@ -1,4 +1,4 @@
-export const VERSION = "0.4.7";
+export const VERSION = "0.4.8";
 export const MAX_TEXT_BYTES = 262_144;
 
 const README_NAMES = new Set(["readme.md", "readme.rst", "readme.txt", "readme"]);
@@ -23,33 +23,29 @@ const BLOCK_SCALAR =
   /^[|>](?:[+-]?[1-9]?|[1-9]?[+-]?)[^\S\r\n]*(?:#.*)?$/;
 const TEST_COMMAND =
   /\b(?:pytest|python3?\s+-m\s+unittest|npm\s+test|pnpm\s+test|yarn\s+test|cargo\s+test|go\s+test|dotnet\s+test|mvn\s+test|gradle\s+test|make\s+test|just\s+test)\b/i;
-const DEMO_MARKERS = [
-  "youtube.com",
-  "youtu.be",
-  "vimeo.com",
-  "loom.com",
-  "asciinema.org",
-  "demo",
-  "playground",
-  "pages.dev",
-  "vercel.app",
-  "streamlit.app",
-];
 const CONTROL_CHARACTERS =
   /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 const SECRET_NAMES =
-  "(?:authorization|auth|token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key)";
+  "(?:authorization|auth|token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|oauth2[-_]?bearer)";
 const SECRET_ARGUMENT_PREFIX = new RegExp(
   `(?:` +
-    `["']?--?${SECRET_NAMES}["']?(?:\\s*[:=]\\s*)` +
-    `|--?${SECRET_NAMES}\\s+` +
-    `|(?:^|\\s)(?:-u(?:=|\\s*)|--(?:proxy-)?user(?:=|\\s+))` +
-    `|["']?${SECRET_NAMES}["']?(?:\\s*[:=]\\s*)` +
+    `(?<![\\w-])["']?--?${SECRET_NAMES}["']?(?:\\s*[:=]\\s*)` +
+    `|(?<![\\w-])--?${SECRET_NAMES}\\s+` +
+    `|(?<![\\w-])["']?${SECRET_NAMES}["']?(?:\\s*[:=]\\s*)` +
     `|[?&](?:access_token|token|key|secret|password|auth)=` +
     `)`,
   "gi",
 );
-const DOCKER_LOGIN = /\b(?:docker|podman)[^\S\r\n]+login\b/gi;
+const URI_USERINFO =
+  /((?:^|[^a-z0-9+.-])[a-z][a-z0-9+.-]*:\/\/)[^/?#\s]*@/gi;
+const CURL_CREDENTIAL_OPTION =
+  /(?<![\w-])(?:-u(?=[\s=]|[^\s-])|--(?:proxy-)?user(?![A-Za-z0-9_-])|--http-password(?![A-Za-z0-9_-]))/gi;
+const DOCKER_PASSWORD_OPTION =
+  /(?<![\w-])(?:-p(?=[\s=]|[^\s-])|--password(?![A-Za-z0-9_-]))/gi;
+const MYSQL_PASSWORD_OPTION = /(?<![\w-])-p(?=[^\s])/g;
+const COMMAND_SEGMENT = /[^;&|\r\n]+/g;
+const COMMAND_PREFIX =
+  /^[\s$>]*(?:sudo\s+(?:-\S+\s+)*)?(?:env\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*([^\s]+)/i;
 const SECRET_PATTERNS = [
   {
     pattern: /\b(?:gh[pousr]_[A-Za-z0-9_]{10,}|github_pat_[A-Za-z0-9_]{20,})\b/g,
@@ -58,28 +54,18 @@ const SECRET_PATTERNS = [
   { pattern: /\bAKIA[0-9A-Z]{16}\b/g, replacement: "[REDACTED]" },
   {
     pattern:
-      /(["']?(?:(?:proxy-)?authorization|(?:set-)?cookie|x-api-key|x-auth-token)["']?[^\S\r\n]*:).*/gi,
+      /(?<![\w-])(["']?(?:(?:proxy-)?authorization|(?:set-)?cookie|x-api-key|x-auth-token)["']?[^\S\r\n]*:).*/gi,
     replacement: "$1[REDACTED]",
   },
   {
     pattern:
-      /(["']?(?:--?)?(?:authorization|auth|token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key)["']?[^\S\r\n]*[:=][^\S\r\n]*)(?:(?:"(?:\\[^\r\n]|[^"\\\r\n])*"|'[^'\r\n]*'|\\[^\r\n]|[^\s"'\\;&|<>()])+)/gi,
+      /(?<![\w-])(["']?(?:--?)?(?:authorization|auth|token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|oauth2[-_]?bearer)["']?[^\S\r\n]*[:=][^\S\r\n]*)(?:(?:"(?:\\[^\r\n]|[^"\\\r\n])*"|'[^'\r\n]*'|\\[^\r\n]|[^\s"'\\;&|<>()])+)/gi,
     replacement: "$1[REDACTED]",
   },
   {
     pattern:
-      /(--?(?:authorization|auth|token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key)[^\S\r\n]+)(?:(?:"(?:\\[^\r\n]|[^"\\\r\n])*"|'[^'\r\n]*'|\\[^\r\n]|[^\s"'\\;&|<>()])+)/gi,
+      /(?<![\w-])(--?(?:authorization|auth|token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|oauth2[-_]?bearer)[^\S\r\n]+)(?:(?:"(?:\\[^\r\n]|[^"\\\r\n])*"|'[^'\r\n]*'|\\[^\r\n]|[^\s"'\\;&|<>()])+)/gi,
     replacement: "$1[REDACTED]",
-  },
-  {
-    pattern:
-      /((?:^|[\s])(?:-u(?:=|[^\S\r\n]*)?|--(?:proxy-)?user(?:=|[^\S\r\n]+)))(?:(?:"(?:\\[^\r\n]|[^"\\\r\n])*"|'[^'\r\n]*'|\\[^\r\n]|[^\s"'\\;&|<>()])+)/gi,
-    replacement: "$1[REDACTED]",
-  },
-  {
-    pattern:
-      /((?:^|[^a-z0-9+.-])[a-z][a-z0-9+.-]*:\/\/)[^/?#\s]*@/gi,
-    replacement: "$1[REDACTED]@",
   },
   {
     pattern:
@@ -593,10 +579,22 @@ function redactSecretArguments(text) {
     if (!match) {
       break;
     }
+    const prefix = match[0];
+    const quote = prefix[0] === '"' || prefix[0] === "'" ? prefix[0] : "";
+    if (quote && text.startsWith(quote, match.index)) {
+      const [end, complete] = consumeQuotedShell(text, match.index, quote);
+      const redactEnd = complete && end > match.index ? end - 1 : end;
+      if (redactEnd > match.index + prefix.length) {
+        pieces.push(text.slice(cursor, match.index + prefix.length), "[REDACTED]");
+        cursor = redactEnd;
+        search = end;
+        continue;
+      }
+    }
     const valueStart = match.index + match[0].length;
     const valueEnd = consumeShellArgument(text, valueStart);
     if (valueEnd === valueStart) {
-      search = Math.max(valueStart, match.index + 1);
+      search = valueStart;
       continue;
     }
     pieces.push(text.slice(cursor, valueStart), "[REDACTED]");
@@ -610,37 +608,117 @@ function redactSecretArguments(text) {
   return pieces.join("");
 }
 
-function redactDockerLoginPassword(text) {
+function redactOptionValues(segment, pattern) {
+  const pieces = [];
+  let cursor = 0;
   let search = 0;
-  while (search < text.length) {
-    DOCKER_LOGIN.lastIndex = search;
-    const login = DOCKER_LOGIN.exec(text);
-    if (!login) {
-      return text;
+  let changed = false;
+  while (search < segment.length) {
+    pattern.lastIndex = search;
+    const match = pattern.exec(segment);
+    if (!match) {
+      break;
     }
-    const tail = text.slice(login.index + login[0].length);
-    const option =
-      /(?<![\w-])-p(?:[^\S\r\n]*=[^\S\r\n]*|[^\S\r\n]+|(?=[^\s-]))/.exec(
-        tail,
-      );
-    if (!option) {
-      search = login.index + login[0].length;
+    let valueStart = match.index + match[0].length;
+    while (
+      valueStart < segment.length &&
+      (segment[valueStart] === " " || segment[valueStart] === "\t")
+    ) {
+      valueStart += 1;
+    }
+    if (segment[valueStart] === "=") {
+      valueStart += 1;
+      while (
+        valueStart < segment.length &&
+        (segment[valueStart] === " " || segment[valueStart] === "\t")
+      ) {
+        valueStart += 1;
+      }
+    }
+    const valueEnd = consumeShellArgument(segment, valueStart);
+    if (valueEnd <= valueStart) {
+      search = match.index + match[0].length;
       continue;
     }
-    const passwordStart = login.index + login[0].length + option.index;
-    return `${text.slice(0, passwordStart)}[REDACTED]`;
+    pieces.push(segment.slice(cursor, valueStart), "[REDACTED]");
+    cursor = valueEnd;
+    search = valueEnd;
+    changed = true;
   }
-  return text;
+  if (!changed) {
+    return segment;
+  }
+  pieces.push(segment.slice(cursor));
+  return pieces.join("");
+}
+
+function commandName(segment) {
+  const match = COMMAND_PREFIX.exec(segment);
+  if (!match) {
+    return "";
+  }
+  let raw = match[1].replace(/^["']+|["']+$/g, "").replace(/\\+$/, "");
+  raw = raw.slice(raw.lastIndexOf("/") + 1).toLowerCase();
+  if (raw.endsWith(".exe")) {
+    raw = raw.slice(0, -4);
+  }
+  return raw;
+}
+
+function redactCommandSegment(segment) {
+  const command = commandName(segment);
+  if (command === "curl" || command === "wget") {
+    return redactOptionValues(segment, CURL_CREDENTIAL_OPTION);
+  }
+  if (command === "docker" || command === "podman") {
+    if (/(?<![\w-])login(?![\w-])/i.test(segment)) {
+      return redactOptionValues(segment, DOCKER_PASSWORD_OPTION);
+    }
+    return segment;
+  }
+  if (command.startsWith("mysql") || command.startsWith("mariadb")) {
+    return redactOptionValues(segment, MYSQL_PASSWORD_OPTION);
+  }
+  return segment;
+}
+
+function redactCommandCredentials(text) {
+  const pieces = [];
+  let cursor = 0;
+  let changed = false;
+  for (const match of text.matchAll(COMMAND_SEGMENT)) {
+    const segment = match[0];
+    const redacted = redactCommandSegment(segment);
+    if (redacted === segment) {
+      continue;
+    }
+    pieces.push(text.slice(cursor, match.index), redacted);
+    cursor = match.index + segment.length;
+    changed = true;
+  }
+  if (!changed) {
+    return text;
+  }
+  pieces.push(text.slice(cursor));
+  return pieces.join("");
 }
 
 export function sanitizeEvidence(text, limit = 180) {
   let value = shellContinuationLines(text).join(" ");
   value = stripControlCharacters(value);
-  value = redactSecretArguments(value);
-  for (const { pattern, replacement } of SECRET_PATTERNS) {
-    value = value.replace(pattern, replacement);
+  try {
+    value = value.replace(URI_USERINFO, "$1[REDACTED]@");
+    value = redactCommandCredentials(value);
+    value = redactSecretArguments(value);
+    for (const { pattern, replacement } of SECRET_PATTERNS) {
+      value = value.replace(pattern, replacement);
+    }
+  } catch (error) {
+    if (!(error instanceof RangeError)) {
+      throw error;
+    }
+    value = "[REDACTED]";
   }
-  value = redactDockerLoginPassword(value);
   value = value.replace(/\s+/g, " ").trim();
   if (value.length > limit) {
     value = `${value.slice(0, Math.max(0, limit - 3)).trimEnd()}...`;
@@ -650,6 +728,7 @@ export function sanitizeEvidence(text, limit = 180) {
 
 export function licenseKind(text) {
   const lowered = String(text ?? "").toLowerCase();
+  const compact = lowered.replace(/\s+/g, " ");
   const stripCharacters = " \t\r\n#*_`";
   const headerLines = lowered
     .slice(0, 2048)
@@ -716,23 +795,23 @@ export function licenseKind(text) {
     return versionedFamily("boost software license", "BSL");
   }
   if (
-    lowered.includes(
+    compact.includes(
       "permission to use, copy, modify, and/or distribute this software",
     ) &&
-    lowered.includes(
+    compact.includes(
       "provided that the above copyright notice and this permission notice",
     )
   ) {
     return "ISC";
   }
-  if (lowered.includes("permission is hereby granted, free of charge")) {
+  if (compact.includes("permission is hereby granted, free of charge")) {
     return "MIT";
   }
-  if (lowered.includes("redistribution and use in source and binary forms")) {
+  if (compact.includes("redistribution and use in source and binary forms")) {
     return "BSD";
   }
   if (
-    lowered.includes(
+    compact.includes(
       "this is free and unencumbered software released into the public domain",
     )
   ) {
@@ -779,11 +858,223 @@ function normalizeRelativeUrl(value) {
   return parts.join("/").toLowerCase();
 }
 
+function isProjectLicenseFile(path) {
+  const clean = cleanPath(path);
+  if (clean.includes("/")) {
+    return false;
+  }
+  const name = lname(clean);
+  if (!/^(?:license|licence|copying)/i.test(name)) {
+    return false;
+  }
+  return !/(?:^|[._-])third[._-]?party(?:[._-]|$)/i.test(name);
+}
+
+function isSupportPolicyPath(path) {
+  const parts = cleanPath(path).toLowerCase().split("/");
+  const name = parts[parts.length - 1] ?? "";
+  if (!/^(?:security|support)/i.test(name)) {
+    return false;
+  }
+  if (
+    /\.(?:c|cc|cpp|cs|go|java|js|jsx|kt|kts|php|py|rb|rs|swift|ts|tsx)$/i.test(
+      name,
+    )
+  ) {
+    return false;
+  }
+  if (parts.length === 1) {
+    return true;
+  }
+  return new Set([
+    ".github",
+    ".well-known",
+    "doc",
+    "docs",
+    "policies",
+    "policy",
+  ]).has(parts[0]);
+}
+
+function isTestFile(path) {
+  const parts = cleanPath(path).toLowerCase().split("/");
+  const directories = new Set([
+    "fixture",
+    "fixtures",
+    "__fixtures__",
+    "testdata",
+    "__snapshots__",
+  ]);
+  if (
+    !parts.length ||
+    parts.slice(0, -1).some((part) => directories.has(part))
+  ) {
+    return false;
+  }
+  const name = parts[parts.length - 1] ?? "";
+  if (
+    !/\.(?:bats|c|cc|cpp|cs|go|java|js|jsx|kt|kts|mjs|php|ps1|py|rb|rs|sh|swift|ts|tsx)$/i.test(
+      name,
+    )
+  ) {
+    return false;
+  }
+  const testDirectories = new Set([
+    "test",
+    "tests",
+    "__tests__",
+    "spec",
+    "specs",
+  ]);
+  if (parts.length > 1 && testDirectories.has(parts[parts.length - 2])) {
+    return true;
+  }
+  return (
+    name.startsWith("test_") ||
+    /_test\.(?:go|py|rb|rs|swift)$/.test(name) ||
+    /\.(?:test|spec)\.[^.]+$/.test(name)
+  );
+}
+
+function isWorkflowPath(path) {
+  const lowered = cleanPath(path).toLowerCase();
+  if (!lowered.startsWith(".github/workflows/")) {
+    return false;
+  }
+  const remainder = lowered.slice(".github/workflows/".length);
+  return !remainder.includes("/") && /\.(?:ya?ml)$/.test(remainder);
+}
+
+function quickstartSections(text) {
+  const sections = [];
+  const fenceOpen = /^[ \t]{0,3}```([^\n`]*)$/;
+  const fenceClose = /^[ \t]{0,3}```[ \t]*$/;
+  const headingPattern = /^[ \t]{0,3}(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$/;
+  let active = null;
+  let inFence = false;
+  let fenceLanguage = "";
+  let fenceLines = [];
+
+  const closeActive = () => {
+    if (active !== null) {
+      sections.push([active.title, active.blocks]);
+      active = null;
+    }
+  };
+
+  for (const line of String(text ?? "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n")
+    .split("\n")) {
+    if (inFence) {
+      if (fenceClose.test(line)) {
+        if (active !== null && SHELL_LANGS.has(fenceLanguage)) {
+          active.blocks.push(fenceLines.join("\n"));
+        }
+        inFence = false;
+        fenceLanguage = "";
+        fenceLines = [];
+      } else {
+        fenceLines.push(line);
+      }
+      continue;
+    }
+
+    const heading = headingPattern.exec(line);
+    if (heading) {
+      const level = heading[1].length;
+      const title = heading[2].replace(/[ \t]+$/, "");
+      if (active !== null && level <= active.level) {
+        closeActive();
+      }
+      if (
+        active === null &&
+        /quick\s*start|getting started|install|setup|first run/i.test(title)
+      ) {
+        active = { level, title, blocks: [] };
+      }
+      continue;
+    }
+
+    const opening = fenceOpen.exec(line);
+    if (opening) {
+      const info = opening[1].trim().toLowerCase();
+      fenceLanguage = info ? info.split(/\s+/)[0] : "";
+      inFence = true;
+      fenceLines = [];
+    }
+  }
+
+  closeActive();
+  return sections;
+}
+
 function hasDemoUrl(text) {
   const urls = String(text ?? "").match(/https?:\/\/[^\s<>"'`)\]]+/gi) ?? [];
+  const mediaHosts = [
+    "youtube.com",
+    "youtu.be",
+    "vimeo.com",
+    "loom.com",
+    "asciinema.org",
+  ];
+  const hostingHosts = ["pages.dev", "vercel.app", "streamlit.app"];
+  const badgeHosts = [
+    "shields.io",
+    "badgen.net",
+    "codecov.io",
+    "coveralls.io",
+    "travis-ci.org",
+    "travis-ci.com",
+    "circleci.com",
+  ];
+  const hostMatches = (host, suffix) =>
+    host === suffix || host.endsWith(`.${suffix}`);
+  const tokens = (value) =>
+    value
+      .toLowerCase()
+      .split(/[-_.]/)
+      .filter(Boolean);
+
   return urls.some((url) => {
-    const lowered = url.toLowerCase();
-    return DEMO_MARKERS.some((marker) => lowered.includes(marker));
+    const raw = url.replace(/[.,;:!?]+$/, "");
+    let parsed;
+    try {
+      parsed = new URL(raw);
+    } catch {
+      return false;
+    }
+    const host = parsed.hostname.replace(/\.+$/, "").toLowerCase();
+    if (!host) {
+      return false;
+    }
+    if (badgeHosts.some((suffix) => hostMatches(host, suffix))) {
+      return false;
+    }
+    if (mediaHosts.some((suffix) => hostMatches(host, suffix))) {
+      return true;
+    }
+    if (hostingHosts.some((suffix) => hostMatches(host, suffix))) {
+      return true;
+    }
+    if (
+      host
+        .split(".")
+        .some((label) =>
+          tokens(label).some(
+            (token) => token === "demo" || token === "playground",
+          ),
+        )
+    ) {
+      return true;
+    }
+    return parsed.pathname
+      .split("/")
+      .some((part) =>
+        tokens(part).some(
+          (token) => token === "demo" || token === "playground",
+        ),
+      );
   });
 }
 
@@ -843,6 +1134,13 @@ function commandLine(body, requireKnownCommand) {
     "then",
     "while",
   ]);
+  const noArgumentCommands = new Set([
+    "nox",
+    "phpunit",
+    "pytest",
+    "rspec",
+    "tox",
+  ]);
   for (const rawLine of shellContinuationLines(body)) {
     let line = rawLine.trim();
     if (!line || line.startsWith("#") || line.startsWith("//")) {
@@ -862,7 +1160,16 @@ function commandLine(body, requireKnownCommand) {
     }
     const executable = match[1];
     const argumentsText = (match[2] ?? "").trim();
-    if (shellKeywords.has(executable.toLowerCase()) || !argumentsText) {
+    const executableLower = executable.toLowerCase();
+    if (shellKeywords.has(executableLower)) {
+      continue;
+    }
+    if (
+      !argumentsText &&
+      !executable.startsWith("./") &&
+      !executable.startsWith("../") &&
+      !noArgumentCommands.has(executableLower)
+    ) {
       continue;
     }
     return line;
@@ -942,8 +1249,11 @@ function workflowHasRunnableStep(text) {
           }
           cursor += 1;
         }
-      } else if (yamlScalarValue(rawValue)) {
-        return true;
+      } else {
+        const scalar = yamlScalarValue(rawValue);
+        if (scalar && !scalar.trimStart().startsWith("#")) {
+          return true;
+        }
       }
     }
 
@@ -1030,13 +1340,23 @@ function nonemptyObjectFields(data, fields) {
   );
 }
 
-function tomlHasNonemptyField(text, field) {
+function tomlHasNonemptyField(text, field, sections = null) {
   const lines = String(text ?? "").split(/\r?\n/);
   const escaped = field.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const pattern = new RegExp(`^[ \\t]*${escaped}[ \\t]*=[ \\t]*(.*)$`);
+  const sectionPattern = /^[ \t]*\[([^\[\]]+)\][ \t]*(?:#.*)?$/;
+  let currentSection = "";
   for (let index = 0; index < lines.length; index += 1) {
+    const section = sectionPattern.exec(lines[index]);
+    if (section) {
+      currentSection = section[1].trim().toLowerCase();
+      continue;
+    }
     const match = pattern.exec(lines[index]);
-    if (!match) {
+    if (
+      !match ||
+      (sections !== null && !sections.has(currentSection))
+    ) {
       continue;
     }
     const raw = match[1].replace(/^[ \t]+/, "");
@@ -1134,9 +1454,13 @@ function readManifest(files, index) {
     const found = exactFile(files, candidate);
     if (found) {
       const text = readText(index, found);
+      const sections =
+        candidate === "pyproject.toml"
+          ? new Set(["project", "tool.poetry"])
+          : new Set(["package"]);
       if (
-        tomlHasNonemptyField(text, "name") &&
-        tomlHasNonemptyField(text, "description")
+        tomlHasNonemptyField(text, "name", sections) &&
+        tomlHasNonemptyField(text, "description", sections)
       ) {
         return [true, true, found];
       }
@@ -1326,10 +1650,12 @@ export function auditRepository({ files, contents, target = "public repository" 
     );
   }
 
-  const quickHeading = headings.find((heading) =>
-    /quick\s*start|getting started|install|setup|first run/i.test(heading),
+  const quickSections = quickstartSections(readmeText);
+  const quickHeading = quickSections.length ? quickSections[0][0] : null;
+  const quickRunnable = quickSections.find(([, sectionBlocks]) =>
+    firstRunnableCommand(sectionBlocks),
   );
-  if (quickHeading && shellBlocks.length) {
+  if (quickRunnable) {
     add(
       "quickstart",
       "First win",
@@ -1337,7 +1663,7 @@ export function auditRepository({ files, contents, target = "public repository" 
       "pass",
       8,
       8,
-      `${readme}: ${quickHeading}`,
+      `${readme}: ${quickRunnable[0]}`,
       "",
     );
   } else if (quickHeading || shellBlocks.length) {
@@ -1449,13 +1775,7 @@ export function auditRepository({ files, contents, target = "public repository" 
     );
   }
 
-  const testFile = firstMatch(
-    normalizedFiles,
-    (path) =>
-      /^(?:tests\/|\/tests\/)/i.test(path) ||
-      /(?:^|\/)test_/i.test(path) ||
-      /\.test\./i.test(path),
-  );
+  const testFile = firstMatch(normalizedFiles, isTestFile);
   const readmeTests = TEST_COMMAND.test(readmeText);
   if (testFile || readmeTests) {
     add(
@@ -1481,11 +1801,7 @@ export function auditRepository({ files, contents, target = "public repository" 
     );
   }
 
-  const workflows = normalizedFiles.filter(
-    (path) =>
-      path.toLowerCase().startsWith(".github/workflows/") &&
-      /\.(?:ya?ml)$/i.test(path),
-  );
+  const workflows = normalizedFiles.filter(isWorkflowPath);
   const runnableWorkflow = workflows.find((path) =>
     workflowHasRunnableStep(readText(index, path)),
   );
@@ -1524,11 +1840,7 @@ export function auditRepository({ files, contents, target = "public repository" 
     );
   }
 
-  const licenseFile = firstMatch(
-    normalizedFiles,
-    (path) =>
-      !path.includes("/") && /^(?:license|licence|copying)/i.test(lname(path)),
-  );
+  const licenseFile = firstMatch(normalizedFiles, isProjectLicenseFile);
   const kind = licenseFile
     ? licenseKind(readText(index, licenseFile))
     : null;
@@ -1636,9 +1948,7 @@ export function auditRepository({ files, contents, target = "public repository" 
     );
   }
 
-  const supportFile = firstMatch(normalizedFiles, (path) =>
-    /^(?:security|support)/i.test(lname(path)),
-  );
+  const supportFile = firstMatch(normalizedFiles, isSupportPolicyPath);
   const issueTemplate = firstMatch(normalizedFiles, (path) =>
     /^\.github\/issue_template\//i.test(path),
   );
