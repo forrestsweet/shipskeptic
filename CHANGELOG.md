@@ -2,6 +2,25 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.4.15 - 2027-01-01
+
+- Failed closed for `env -S` and `--split-string` invocations, including
+  connected password-stdin input producers.
+- Redacted positional operands consumed by shell command strings, decoded
+  sensitive `curl` and proxy headers, decoded Docker and Podman login
+  subcommands, and Boolean forms of `--password-stdin`.
+- Preserved credential propagation across grouped intermediate pipeline stages
+  such as `| { cat; } |`.
+- Recognized `.github/plugin/plugin.json`, `.plugin/plugin.json`, and
+  `.claude-plugin/plugin.json` alongside the existing supported plugin manifest
+  paths and aligned metadata guidance.
+- Required unlabeled and `console` Quickstart fences to contain a known command
+  or an explicit prompt prefix, while retaining permissive matching for
+  explicitly shell-labeled blocks.
+- Expanded verification to 142 Python tests and 81 dependency-free Node tests.
+- Prepared with Codex/OpenAI assistance, with changes reviewed and verified
+  before release.
+
 ## 0.4.14 - 2027-01-01
 
 - Pinned the repository root descriptor for the full local scan and made the
