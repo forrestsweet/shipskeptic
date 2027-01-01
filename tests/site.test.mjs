@@ -554,10 +554,16 @@ test("npm auth token redaction respects option boundaries", () => {
   for (const command of [
     "npm config set safe_//registry.example.com/:_authToken fixture-token",
     "npm config set https://registry.example.com/:_authToken fixture-token",
-    "npm config set //registry.example.com:443/:_authToken fixture-token",
   ]) {
     assert.equal(sanitizeEvidence(command, 500), command);
   }
+  assert.equal(
+    sanitizeEvidence(
+      "npm config set //registry.example.com:443/:_authToken fixture-token",
+      500,
+    ),
+    "npm config set //registry.example.com:443/:_authToken [REDACTED]",
+  );
 });
 
 test("signed URL query values are redacted", () => {
@@ -602,6 +608,38 @@ test("percent-encoded sensitive URL query keys are redacted", () => {
     ),
     "curl 'https://example.invalid/?%76iew=fixture-visible'",
   );
+});
+
+test("decoded shell URL credentials are redacted", () => {
+  const cases = [
+    [
+      "curl 'https'://alice:fixture-decoded-secret@example.invalid/x",
+      "curl 'https://[REDACTED]@example.invalid/x'",
+    ],
+    [
+      'curl "ht""tps://bob:fixture-split-secret@example.invalid/x"',
+      'curl "ht""tps://[REDACTED]@example.invalid/x"',
+    ],
+  ];
+
+  for (const [command, expected] of cases) {
+    const evidence = sanitizeEvidence(command, 500);
+    assert.equal(evidence, expected, command);
+    assert.doesNotMatch(evidence, /fixture-/);
+  }
+});
+
+test("repeated percent-encoded URL key scans stay linear", () => {
+  const command =
+    "curl 'https://example.invalid/?" +
+    "%25".repeat(40_000) +
+    "x=fixture-value'";
+  const started = performance.now();
+  const evidence = sanitizeEvidence(command, 200);
+  const elapsed = performance.now() - started;
+
+  assert.match(evidence, /^curl /);
+  assert.ok(elapsed < 3_000, `redaction took ${elapsed}ms`);
 });
 
 test("auth and subscription-key URL query values are redacted", () => {
@@ -764,6 +802,80 @@ test("twine, az, and Windows curl credentials are redacted", () => {
   for (const [command, expected] of cases) {
     assert.equal(sanitizeEvidence(command, 500), expected);
   }
+});
+
+test("additional package and cloud credentials are redacted", () => {
+  const cases = [
+    [
+      "mongo --password fixture-mongo-secret mongodb://example.invalid",
+      "mongo --password [REDACTED] mongodb://example.invalid",
+    ],
+    [
+      "mongosh --password=fixture-mongosh-secret mongodb://example.invalid",
+      "mongosh --password=[REDACTED] mongodb://example.invalid",
+    ],
+    [
+      "oc login https://cluster.example.invalid -u admin -p fixture-oc-secret",
+      "oc login https://cluster.example.invalid -u admin -p [REDACTED]",
+    ],
+    [
+      "cqlsh db.example.invalid --password fixture-cql-secret",
+      "cqlsh db.example.invalid --password [REDACTED]",
+    ],
+    [
+      "7z x archive.7z -pfixture-7z-secret",
+      "7z x archive.7z -p[REDACTED]",
+    ],
+    [
+      "rar x archive.rar -p fixture-rar-secret",
+      "rar x archive.rar -p [REDACTED]",
+    ],
+    [
+      "aws ssm put-parameter --name /demo/token --value fixture-ssm-secret --type SecureString",
+      "aws ssm put-parameter --name /demo/token --value [REDACTED] --type SecureString",
+    ],
+    [
+      "az keyvault secret set --vault-name demo --name token --value fixture-az-secret",
+      "az keyvault secret set --vault-name demo --name token --value [REDACTED]",
+    ],
+    [
+      "python3 -m az keyvault secret set --vault-name demo --name token --value fixture-module-az-secret",
+      "python3 -m az keyvault secret set --vault-name demo --name token --value [REDACTED]",
+    ],
+    [
+      "curl --credentials fixture-credentials-secret https://example.invalid",
+      "curl --credentials [REDACTED] https://example.invalid",
+    ],
+  ];
+
+  for (const [command, expected] of cases) {
+    const evidence = sanitizeEvidence(command, 1_000);
+    assert.equal(evidence, expected, command);
+    assert.doesNotMatch(evidence, /fixture-/);
+  }
+});
+
+test("alias definitions recursively redact embedded credentials", () => {
+  const cases = [
+    [
+      "alias deploy='curl -u alice:fixture-alias-secret https://example.invalid'",
+      "alias deploy='curl -u [REDACTED] https://example.invalid'",
+    ],
+    [
+      'alias inspect="mongosh -p fixture-mongo-alias-secret"',
+      "alias inspect='mongosh -p [REDACTED]'",
+    ],
+  ];
+
+  for (const [command, expected] of cases) {
+    const evidence = sanitizeEvidence(command, 1_000);
+    assert.equal(evidence, expected, command);
+    assert.doesNotMatch(evidence, /fixture-/);
+  }
+  assert.equal(
+    sanitizeEvidence("alias deploy", 1_000),
+    "alias deploy",
+  );
 });
 
 test("shell grouping keeps password-stdin pipelines redacted", () => {
@@ -1075,7 +1187,7 @@ test("Markdown fences match markers and lengths and preserve info languages", ()
     "# hidden code\n" +
     "```\n";
 
-  assert.equal(VERSION, "0.4.36");
+  assert.equal(VERSION, "0.4.37");
   assert.deepEqual(markdownHeadings(markdown), ["Top", "Bottom"]);
   assert.deepEqual(fencedBlocks(markdown), [
     ["bash", "# hidden\n~~~\n# still hidden"],
@@ -1445,6 +1557,8 @@ test("JavaScript regex literals and property calls do not count as test evidence
   const hidden = String.raw`
     const bracket = /[/]test\(/gi;
     const escaped = /test\/\(/g;
+    if (true) /assert\(/.test(value);
+    while (ready) /expect\(/.test(value);
   `;
 
   assert.equal(assess(hidden).status, "fail");
@@ -1869,6 +1983,32 @@ test("terminal control characters are removed from evidence and Markdown", () =>
 
   assert.doesNotMatch(sanitizeEvidence("\u001b[31mred\u0007"), /[\u001b\u0007]/);
   assert.doesNotMatch(markdown, /[\u001b\u0007]/);
+});
+
+test("Markdown report targets cannot emit workflow command markers", () => {
+  const report = {
+    tool: "shipskeptic-browser-preview",
+    version: VERSION,
+    target: "owner::repo::::secret",
+    score: 28,
+    max_score: 100,
+    verdict: "Not ready for a cold visitor",
+    counts: { pass: 0, warn: 0, fail: 1 },
+    signals: [],
+  };
+  const markdown = toMarkdown(report);
+
+  assert.ok(!markdown.includes("::"));
+  assert.ok(markdown.includes("owner:\\u003arepo"));
+});
+
+test("malformed Markdown link destinations scan linearly", () => {
+  const text = "[x](".repeat(12_000);
+  const started = performance.now();
+  const rendered = renderedReadmeText(text);
+
+  assert.equal(rendered, text.replaceAll("[", "").replaceAll("]", ""));
+  assert.ok(performance.now() - started < 3_000);
 });
 
 test("nested skill metadata does not override an incomplete root manifest", () => {
@@ -2830,7 +2970,7 @@ test("the public site exposes canonical, social, and crawler metadata", () => {
   assert.equal(application["@type"], "SoftwareApplication");
   assert.equal(application.url, canonical);
   assert.equal(application.image, socialImage);
-  assert.equal(application.softwareVersion, "0.4.36");
+  assert.equal(application.softwareVersion, "0.4.37");
   assert.match(robots, /^User-agent: \*$/m);
   assert.match(robots, /^Allow: \/$/m);
   assert.ok(robots.includes(`Sitemap: ${canonical}sitemap.xml`));

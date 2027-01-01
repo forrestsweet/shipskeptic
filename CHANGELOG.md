@@ -2,6 +2,26 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.4.37 - 2027-01-02
+
+- Widened credential-name redaction to cover `credential` and `credentials`,
+  decoded URL userinfo, percent-encoded query keys, and npm registry hosts with
+  explicit ports.
+- Tracked sensitive Bash arrays, alias bodies, and positional parameters so
+  values remain redacted when referenced later.
+- Redacted credentials in `mongo`, `mongosh`, `oc login`, `cqlsh`, common
+  archive tools, `aws ssm put-parameter`, and Azure Key Vault secret writes,
+  including their Python-module invocation forms.
+- Fixed JavaScript regex-literal masking after control-flow parentheses and
+  made repeated percent-encoded query-key and malformed Markdown destination
+  scans linear.
+- Neutralized GitHub Actions command separators in Markdown reports and
+  escaped invalid-target stderr and Markdown code-span evidence.
+- Expanded verification to 268 Python tests (one host-specific skip) and 118
+  dependency-free Node tests; the self-audit remains 100/100.
+- Prepared with Codex/OpenAI assistance, with changes reviewed and verified
+  before release.
+
 ## 0.4.36 - 2027-01-02
 
 - Redacted URL `auth` and `subscription-key` query values and whole

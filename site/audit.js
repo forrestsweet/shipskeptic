@@ -1,4 +1,4 @@
-export const VERSION = "0.4.36";
+export const VERSION = "0.4.37";
 export const MAX_TEXT_BYTES = 262_144;
 
 const README_NAMES = new Set([
@@ -57,7 +57,7 @@ const CONTROL_CHARACTERS =
 const CONTROL_CHARACTERS_PRESERVING_NEWLINES =
   /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 const SECRET_NAMES =
-  "[A-Za-z0-9_-]*(?:authorization|auth[-_]?token|secret[-_]?key|secretkey|secret|passphrase|password|passwd|pgpassword|mysql_pwd|api[-_]?key|openai[-_]?key|access[-_]?key|private[-_]?key|signing[-_]?key|encryption[-_]?key|oauth2[-_]?bearer|token|auth(?![A-Za-z0-9_-]))";
+  "[A-Za-z0-9_-]*(?:authorization|auth[-_]?token|secret[-_]?key|secretkey|secret|passphrase|password|passwd|pgpassword|mysql_pwd|credentials?|api[-_]?key|openai[-_]?key|access[-_]?key|private[-_]?key|signing[-_]?key|encryption[-_]?key|oauth2[-_]?bearer|token|auth(?![A-Za-z0-9_-]))";
 const SECRET_NAME_ONLY = new RegExp(`^${SECRET_NAMES}$`, "i");
 const SECRET_VALUE =
   "(?:(?:\"(?:\\\\[^\\r\\n]|[^\"\\\\\\r\\n])*\"|'[^'\\r\\n]*'|\\\\[^\\r\\n]|[^\\s\"'\\\\;&|<>()])+)";
@@ -81,8 +81,7 @@ const SENSITIVE_URL_QUERY_KEYS = new Set([
 ]);
 const PERCENT_ENCODED_URL_QUERY_PATTERN = new RegExp(
   `[?&](?<key>` +
-    `(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})*` +
-    `%[0-9A-Fa-f]{2}(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})*` +
+    `(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})+` +
     `)=(?:"[^"\\r\\n]*"|'[^'\\r\\n]*'|[^&\\s"']+)`,
   "gi",
 );
@@ -106,7 +105,7 @@ const CURL_CREDENTIAL_OPTION =
 const WGET_CREDENTIAL_OPTION =
   /(?<![\w-])(?:--user(?![A-Za-z0-9_-])|--password(?![A-Za-z0-9_-])|--http-user(?![A-Za-z0-9_-])|--http-password(?![A-Za-z0-9_-])|--ftp-user(?![A-Za-z0-9_-])|--ftp-password(?![A-Za-z0-9_-]))/gi;
 const NPM_AUTH_TOKEN_OPTION =
-  /(?<![A-Za-z0-9_.:/-])(\/\/[^\s"'`:]*:(?:_authToken|_password|_auth))(?![A-Za-z0-9_-])(?:[ \t]*=[ \t]*|[ \t]+)/gi;
+  /(?<![A-Za-z0-9_.:/-])(\/\/[^\s"'`/:]+(?::[0-9]+)?\/:(?:_authToken|_password|_auth))(?![A-Za-z0-9_-])(?:[ \t]*=[ \t]*|[ \t]+)/gi;
 const DOCKER_PASSWORD_OPTION =
   /(?<![\w-])(?:-p(?=[\s=]|[^\s-])|--password(?![A-Za-z0-9_-]))/gi;
 const MYSQL_PASSWORD_OPTION = /(?<![\w-])-p(?=[^\s])/g;
@@ -812,7 +811,8 @@ function stripMarkdownLinkDestinations(text) {
       match.index + match[0].length,
     );
     if (destinationEnd === null) {
-      search = match.index + match[0].length;
+      const newline = text.indexOf("\n", match.index + match[0].length);
+      search = newline < 0 ? text.length : newline + 1;
       continue;
     }
     pieces.push(text.slice(cursor, match.index), match[2]);
@@ -2678,6 +2678,46 @@ function commandBasename(word) {
   return raw.endsWith(".exe") ? raw.slice(0, -4) : raw;
 }
 
+function pythonModuleName(commandText, depth = 0) {
+  const records = shellWordRecords(commandText, depth);
+  if (records === null) {
+    return null;
+  }
+  let index = 1;
+  while (index < records.length) {
+    const decoded = records[index].decoded;
+    if (decoded === "--" || decoded === "-" || !decoded.startsWith("-")) {
+      return null;
+    }
+    if (decoded === "-m") {
+      return index + 1 < records.length
+        ? commandBasename(records[index + 1].decoded)
+        : null;
+    }
+    if (decoded.startsWith("--")) {
+      index += 1;
+      continue;
+    }
+    const flags = decoded.slice(1);
+    const moduleOffset = flags.indexOf("m");
+    if (moduleOffset >= 0) {
+      const suffix = flags.slice(moduleOffset + 1);
+      if (suffix) {
+        return commandBasename(suffix.replace(/^=+/, ""));
+      }
+      return index + 1 < records.length
+        ? commandBasename(records[index + 1].decoded)
+        : null;
+    }
+    if (flags && "WX".includes(flags[flags.length - 1])) {
+      index += 2;
+    } else {
+      index += 1;
+    }
+  }
+  return null;
+}
+
 function isEnvSplitStringOption(word) {
   if (word.startsWith("--")) {
     return word.split("=", 1)[0] === "--split-string";
@@ -2959,6 +2999,7 @@ function redactOptionWordValues(
   shortValueOptions = new Set(),
   depth = 0,
   shortAttachedOnly = new Set(),
+  caseSensitive = false,
 ) {
   const records = shellWordRecords(segment, depth);
   if (records === null) {
@@ -2982,6 +3023,7 @@ function redactOptionWordValues(
     const adjustedStart = (valueIndex) =>
       start + optionWordValueStart(raw, starts[valueIndex]);
     const lowered = decoded.toLowerCase();
+    const shortWord = caseSensitive ? decoded : lowered;
     if (lowered === "--") {
       break;
     }
@@ -3006,7 +3048,7 @@ function redactOptionWordValues(
     } else if (decoded.startsWith("-") && decoded.length > 1) {
       let offset = 1;
       while (offset < decoded.length) {
-        const option = decoded[offset];
+        const option = shortWord[offset];
         if (shortOptions.has(option)) {
           if (offset + 1 < decoded.length) {
             let valueIndex = offset + 1;
@@ -3365,11 +3407,32 @@ function redactCurlSensitiveHeaders(segment, depth = 0) {
 }
 
 function redactAwsConfigureSet(commandText, depth = 0) {
-  const records = shellWordRecords(commandText, depth);
+  let records = shellWordRecords(commandText, depth);
   if (records === null) {
     return null;
   }
-  const words = records.map((record) => record.decoded);
+  let words = records.map((record) => record.decoded);
+  if (
+    words.some((word) => word.toLowerCase() === "ssm") &&
+    words.some((word) => word.toLowerCase() === "put-parameter")
+  ) {
+    const redacted = redactOptionWordValues(
+      commandText,
+      new Set(["--value"]),
+      new Set(),
+      new Set(),
+      depth + 1,
+    );
+    if (redacted === null) {
+      return null;
+    }
+    commandText = redacted;
+    records = shellWordRecords(commandText, depth);
+    if (records === null) {
+      return null;
+    }
+    words = records.map((record) => record.decoded);
+  }
   let setIndex = -1;
   for (let index = 1; index < words.length - 1; index += 1) {
     if (
@@ -3422,6 +3485,60 @@ function redactAwsConfigureSet(commandText, depth = 0) {
       "[REDACTED]",
     ],
   ]);
+}
+
+function redactAliasDefinitions(commandText, depth = 0) {
+  const records = shellWordRecords(commandText, depth);
+  if (records === null) {
+    return null;
+  }
+  const edits = [];
+  for (const { start, end, decoded } of records.slice(1)) {
+    const equalsIndex = decoded.indexOf("=");
+    if (equalsIndex <= 0 || equalsIndex === decoded.length - 1) {
+      continue;
+    }
+    const name = decoded.slice(0, equalsIndex);
+    const body = decoded.slice(equalsIndex + 1);
+    const redactedBody = redactCommandCredentials(body, depth + 1);
+    if (redactedBody === body) {
+      continue;
+    }
+    edits.push([start, end, `${name}=${quoteShellWord(redactedBody)}`]);
+  }
+  return applyTextEdits(commandText, edits);
+}
+
+function redactAzureCommand(commandText, depth = 0) {
+  const records = shellWordRecords(commandText, depth);
+  if (records === null) {
+    return null;
+  }
+  const words = records.map((record) => record.decoded.toLowerCase());
+  let redacted = redactOptionWordValues(
+    commandText,
+    new Set(["--password", "--connection-string"]),
+    new Set(["p"]),
+    new Set(),
+    depth + 1,
+  );
+  if (redacted === null) {
+    return null;
+  }
+  if (
+    words.includes("keyvault") &&
+    words.includes("secret") &&
+    words.includes("set")
+  ) {
+    redacted = redactOptionWordValues(
+      redacted,
+      new Set(["--value"]),
+      new Set(),
+      new Set(),
+      depth + 1,
+    );
+  }
+  return redacted;
 }
 
 function redactSshpassCommand(commandText, depth = 0) {
@@ -3661,6 +3778,67 @@ function redactCommandSegment(segment, depth = 0) {
     );
     return prefix + redacted;
   }
+  if (command === "mongo" || command === "mongosh") {
+    const redacted = redactOptionWordValues(
+      genericRedacted,
+      new Set(["--password"]),
+      new Set(["p"]),
+      new Set(),
+      depth + 1,
+    );
+    return redacted === null
+      ? wholeSegmentRedaction(segment)
+      : prefix + redacted;
+  }
+  if (command === "oc") {
+    const ocRecords = shellWordRecords(genericRedacted, depth + 1);
+    if (ocRecords === null) {
+      return wholeSegmentRedaction(segment);
+    }
+    if (
+      ocRecords.some(
+        (record) => record.decoded.toLowerCase() === "login",
+      )
+    ) {
+      const redacted = redactOptionWordValues(
+        genericRedacted,
+        new Set(["--password"]),
+        new Set(["p"]),
+        new Set(),
+        depth + 1,
+      );
+      return redacted === null
+        ? wholeSegmentRedaction(segment)
+        : prefix + redacted;
+    }
+    return prefix + genericRedacted;
+  }
+  if (command === "cqlsh") {
+    const redacted = redactOptionWordValues(
+      genericRedacted,
+      new Set(["--password"]),
+      new Set(["p"]),
+      new Set(),
+      depth + 1,
+    );
+    return redacted === null
+      ? wholeSegmentRedaction(segment)
+      : prefix + redacted;
+  }
+  if (["7z", "7za", "7zz", "rar"].includes(command)) {
+    const redacted = redactOptionWordValues(
+      genericRedacted,
+      new Set(),
+      new Set(["p"]),
+      new Set(),
+      depth + 1,
+      new Set(),
+      true,
+    );
+    return redacted === null
+      ? wholeSegmentRedaction(segment)
+      : prefix + redacted;
+  }
   if (command === "docker" || command === "podman") {
     const loginRecords = shellWordRecords(genericRedacted, depth + 1);
     if (loginRecords === null) {
@@ -3771,14 +3949,29 @@ function redactCommandSegment(segment, depth = 0) {
       ? wholeSegmentRedaction(segment)
       : prefix + redacted;
   }
-  if (command === "twine" || command === "az") {
+  const pythonModule = /^python(?:\d+(?:\.\d+)*)?$/.test(command)
+    ? pythonModuleName(commandText, depth + 1)
+    : null;
+  if (command === "alias") {
+    const redacted = redactAliasDefinitions(genericRedacted, depth + 1);
+    return redacted === null
+      ? wholeSegmentRedaction(segment)
+      : prefix + redacted;
+  }
+  if (command === "twine" || pythonModule === "twine") {
     const redacted = redactOptionWordValues(
       genericRedacted,
-      new Set(["--password"]),
+      new Set(["--password", "--connection-string"]),
       new Set(["p"]),
       new Set(),
       depth + 1,
     );
+    return redacted === null
+      ? wholeSegmentRedaction(segment)
+      : prefix + redacted;
+  }
+  if (command === "az" || pythonModule === "az") {
+    const redacted = redactAzureCommand(genericRedacted, depth + 1);
     return redacted === null
       ? wholeSegmentRedaction(segment)
       : prefix + redacted;
@@ -4353,11 +4546,55 @@ function redactCommandSubstitutions(text, depth = 0) {
   return pieces.join("");
 }
 
+function redactDecodedUrlCredentialsSegments(text, depth = 0) {
+  if (!text.includes("://") || !text.includes("@")) {
+    return text;
+  }
+  const pieces = [];
+  let cursor = 0;
+  let changed = false;
+  for (const [segmentStart, segmentEnd] of commandSegments(text, depth + 1)) {
+    const segment = text.slice(segmentStart, segmentEnd);
+    const records = shellWordRecords(segment, depth + 1);
+    if (records === null) {
+      return "[REDACTED]";
+    }
+    const edits = [];
+    for (const { start, end, decoded } of records) {
+      const redacted = decoded.replace(URI_USERINFO, "$1[REDACTED]@");
+      if (redacted === decoded) {
+        continue;
+      }
+      edits.push([start, end, quoteShellWord(redacted)]);
+    }
+    if (!edits.length) {
+      continue;
+    }
+    const redactedSegment = applyTextEdits(segment, edits);
+    if (redactedSegment === null) {
+      return "[REDACTED]";
+    }
+    pieces.push(text.slice(cursor, segmentStart), redactedSegment);
+    cursor = segmentEnd;
+    changed = true;
+  }
+  if (!changed) {
+    return text;
+  }
+  pieces.push(text.slice(cursor));
+  return pieces.join("");
+}
+
 function redactCommandCredentials(text, depth = 0) {
   if (depth >= MAX_SHELL_DEPTH) {
     return "[REDACTED]";
   }
+  text = text.replace(URI_USERINFO, "$1[REDACTED]@");
   text = redactCommandSubstitutions(text, depth + 1);
+  if (text === "[REDACTED]") {
+    return text;
+  }
+  text = redactDecodedUrlCredentialsSegments(text, depth + 1);
   if (text === "[REDACTED]") {
     return text;
   }
@@ -4858,7 +5095,17 @@ function inspectTestSource(path, content) {
     "void",
     "yield",
   ]);
+  const controlParenKeywords = new Set([
+    "catch",
+    "for",
+    "if",
+    "switch",
+    "while",
+    "with",
+  ]);
   let regexAllowed = true;
+  let pendingControlParen = false;
+  const parenRegexStack = [];
   let cursor = 0;
   while (cursor < text.length) {
     const lineMarker = lineComments.find((marker) =>
@@ -4941,6 +5188,13 @@ function inspectTestSource(path, content) {
       const token = text.slice(cursor, end).toLowerCase();
       cursor = end;
       regexAllowed = regexPrefixKeywords.has(token);
+      if (controlParenKeywords.has(token)) {
+        pendingControlParen = true;
+      } else if (token === "await" && pendingControlParen) {
+        regexAllowed = true;
+      } else {
+        pendingControlParen = false;
+      }
       continue;
     }
     if (!javascript) {
@@ -4948,24 +5202,37 @@ function inspectTestSource(path, content) {
       continue;
     }
     const character = text[cursor];
-    if (character === "(" || character === "[" || character === "{") {
+    if (character === "(") {
+      parenRegexStack.push(pendingControlParen);
+      pendingControlParen = false;
       regexAllowed = true;
-    } else if (
-      character === ")" ||
-      character === "]" ||
-      character === "}" ||
-      character === "."
-    ) {
+    } else if (character === ")") {
+      regexAllowed = parenRegexStack.length
+        ? parenRegexStack.pop()
+        : false;
+      pendingControlParen = false;
+    } else if (character === "[" || character === "{") {
+      regexAllowed = true;
+      pendingControlParen = false;
+    } else if (character === "]" || character === "}") {
       regexAllowed = false;
+      pendingControlParen = false;
     } else if (
       (character === "+" || character === "-") &&
       text.startsWith(character.repeat(2), cursor)
     ) {
       cursor += 2;
       regexAllowed = false;
+      pendingControlParen = false;
       continue;
+    } else if (character === ".") {
+      regexAllowed = false;
+      pendingControlParen = false;
+    } else if (/[ \t\r\n]/.test(character)) {
+      // Whitespace does not decide whether the next slash starts a regex.
     } else if (!/[ \t\r\n]/.test(character)) {
       regexAllowed = true;
+      pendingControlParen = false;
     }
     cursor += 1;
   }
@@ -7124,7 +7391,7 @@ function escapeMarkdownCell(value) {
 }
 
 function markdownCodeSpan(value) {
-  const text = sanitizeEvidence(value, 500);
+  const text = sanitizeEvidence(value, 500).replaceAll("::", ":\\u003a");
   let fence = "`";
   while (text.includes(fence)) {
     fence += "`";
