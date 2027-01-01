@@ -2,6 +2,33 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.4.27 - 2027-01-01
+
+- Covered curl config stdin aliases (`-`, `/dev/stdin`, and `/dev/fd/0`) in
+  separate, attached, and equals-form `--config`/`-K` options.
+- Redacted shell parameter modifiers such as `${LOGIN:-fallback}` without
+  matching longer variable names, and fixed Rust character matching without
+  slicing the remaining source.
+- Made strict directory traversal fail closed when a directory disappears,
+  is replaced, or is not a directory, and verified checked-walk prefix
+  identities.
+- Retained file device and inode identities from discovery through strict
+  reads, including test-candidate reads, while preserving the existing
+  descriptor-status helper contract.
+- Parsed nested block comments in Rust, Kotlin, and Swift so commented test
+  markers do not earn verification credit.
+- Parsed RST double-backtick Quickstart inline literals, filtered candidates,
+  and ordered block and inline evidence linearly.
+- Shared Quickstart heading boundaries across Markdown and RST, accepting
+  installation, setup, first-run, getting-started, and quickstart variants
+  without matching uninstall or identifier prefixes.
+- Resolved Markdown full, collapsed, and shortcut reference images with
+  normalized first-definition-wins labels, angle-bracket destinations,
+  badge filtering, and file or URL verification.
+- Expanded verification to 213 Python tests and 93 dependency-free Node tests.
+- Prepared with Codex/OpenAI assistance, with changes reviewed and verified
+  before release.
+
 ## 0.4.26 - 2027-01-01
 
 - Bound the browser preview to the latest initiated analysis. A new analysis,
