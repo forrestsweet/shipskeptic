@@ -1,4 +1,4 @@
-export const VERSION = "0.4.33";
+export const VERSION = "0.4.34";
 export const MAX_TEXT_BYTES = 262_144;
 
 const README_NAMES = new Set([

@@ -2,6 +2,23 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.4.34 - 2027-01-02
+
+- Expanded URL credential redaction to Azure `code` parameters and traced
+  sensitive userinfo and query values back to their shell assignments.
+- Recognized `read` here-string assignments, credential assignments after
+  leading declaration operands, indirect `${!NAME}` references, and
+  `declare -n` nameref aliases.
+- Fixed credential detection for Redis `--quoted-input`, clustered HTTPie auth
+  options, and bounded hostile xargs marker probes.
+- Avoided full credential-context parsing for Quickstart sections with no
+  runnable command, and corrected Ruby parenthesis-free test definitions,
+  RST inline delimiters, and prerequisite prose around inline test commands.
+- Expanded verification to 245 Python tests (one host-specific skip) and 98
+  dependency-free Node tests; the self-audit remains 100/100.
+- Prepared with Codex/OpenAI assistance, with changes reviewed and verified
+  before release.
+
 ## 0.4.33 - 2027-01-02
 
 - Redacted quoted and unquoted sensitive HTTP header values while preserving
