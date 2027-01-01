@@ -2,6 +2,30 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.4.21 - 2027-01-01
+
+- Failed closed when a discovered repository file disappears, changes type,
+  changes identity, or cannot be read during a strict anchored scan, while
+  treating a missing `.git/packed-refs` as absent rather than an access error.
+- Redacted credentials carried through shell variable assignments, aliases,
+  references, and nested `sh -c` commands; added stdin credential propagation
+  for curl config input, GitHub secret bodies, Docker/Podman secret creation,
+  and OpenSSL file-descriptor password sources; and redacted `sqlcmd -P` and
+  `--password` values without treating lowercase `-p` as sensitive.
+- Prevented xargs sentinel collisions from hiding connected secrets, made
+  many closed shell groups scan without quadratic degradation, and preserved
+  case-sensitive option matching for tools such as `sqlcmd`.
+- Ignored comments, string literals, raw strings, and triple-quoted content
+  when recognizing test markers across supported source languages.
+- Distinguished inline code from shell blocks, rejected version requirements
+  and bare prose verbs as runnable commands, and accepted real inline
+  Quickstart commands with their usual credential redaction.
+- Measured README overview length from visible text after removing large
+  hidden HTML comments, avoided treating `python 3.9` prose as a command, and
+  expanded verification to 196 Python tests and 91 dependency-free Node tests.
+- Prepared with Codex/OpenAI assistance, with changes reviewed and verified
+  before release.
+
 ## 0.4.20 - 2027-01-01
 
 - Removed overlapping secret-name prefixes so long non-secret options scan
