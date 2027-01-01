@@ -2,6 +2,16 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.4.23 - 2027-01-01
+
+- Kept password-stdin credential redaction connected across nested shell
+  substitutions, including process substitution, command substitution, and
+  nested `sh -c` consumers, so the upstream producer is redacted as well.
+  Verified ordinary nested substitutions remain visible.
+- Expanded verification to 198 Python tests and 91 dependency-free Node tests.
+- Prepared with Codex/OpenAI assistance, with changes reviewed and verified
+  before release.
+
 ## 0.4.22 - 2027-01-01
 
 - Split inline Quickstart coverage so parser assertions continue running on
