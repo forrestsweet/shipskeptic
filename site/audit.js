@@ -1,4 +1,4 @@
-export const VERSION = "0.4.35";
+export const VERSION = "0.4.36";
 export const MAX_TEXT_BYTES = 262_144;
 
 const README_NAMES = new Set([
@@ -38,8 +38,10 @@ const PERMISSIVE_SHELL_LANGS = new Set(
   ),
 );
 const PROMPT_PREFIX = /^(?:\$|>)\s+/;
+const QUICKSTART_HEADING =
+  /(?<![A-Za-z0-9_])(?:quick\s*start|getting\s+started|installation|installing|installer|install|set\s*up|setup|first\s+run)(?![A-Za-z0-9_])/i;
 const COMMAND_HINT =
-  /^(?:python3?|pipx?|uv|npm|npx|pnpm|yarn|bun|cargo|go|make|docker|git|curl|brew|apt|winget|deno|just)\b/;
+  /^(?:python3?|pipx?|uv|npm|npx|pnpm|yarn|bun|cargo|go|make|docker|git|curl|brew|apt|winget|deno|just)\b/m;
 const WORKFLOW_RUN_KEY =
   /^([^\S\r\n]*)(?:-[^\S\r\n]+)?(run):(.*)$/;
 const WORKFLOW_KEY =
@@ -47,11 +49,13 @@ const WORKFLOW_KEY =
 const BLOCK_SCALAR =
   /^[|>](?:[+-]?[1-9]?|[1-9]?[+-]?)[^\S\r\n]*(?:#.*)?$/;
 const TEST_CONTENT =
-  /(?:^|[\s;])(?:import|from)[ \t]+(?:pytest|unittest)\b|(?:^|\s)(?:async[ \t]+)?def[ \t]+test[_A-Za-z0-9]*[ \t]*\(|(?:^|\s)def[ \t]+test[_A-Za-z0-9]*[ \t]*(?:\r?\n|$)|@(?:Test|ParameterizedTest|TestMethod)\b|#\[test\]|\[(?:Fact|Theory|TestMethod|Test)\]|\b(?:describe|it|test)[ \t]*\(|\b(?:void|fun|function)[ \t]+test[_A-Za-z0-9]*[ \t]*\(|\b(?:assert[A-Za-z_]*|expect)[ \t]*\(|\bfunc[ \t]+Test[A-Za-z0-9_]*[ \t]*\(/i;
+  /(?:^|[\s;])(?:import|from)[ \t]+(?:pytest|unittest)\b|(?:^|\s)(?:async[ \t]+)?def[ \t]+test[_A-Za-z0-9]*[ \t]*\(|(?:^|\s)def[ \t]+test[_A-Za-z0-9]*[ \t]*(?:\r?\n|$)|@(?:Test|ParameterizedTest|TestMethod)\b|#\[test\]|\[(?:Fact|Theory|TestMethod|Test)\]|(?<![.])\b(?:describe|it|test)[ \t]*\(|\b(?:void|fun|function)[ \t]+test[_A-Za-z0-9]*[ \t]*\(|\b(?:assert[A-Za-z_]*|expect)[ \t]*\(|\bfunc[ \t]+Test[A-Za-z0-9_]*[ \t]*\(/i;
 const PYTHON_TEST_CONTENT =
   /(?:^|\s)(?:async[ \t]+)?def[ \t]+test[_A-Za-z0-9]*[ \t]*\(/i;
 const CONTROL_CHARACTERS =
   /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+const CONTROL_CHARACTERS_PRESERVING_NEWLINES =
+  /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 const SECRET_NAMES =
   "[A-Za-z0-9_-]*(?:authorization|auth[-_]?token|secret[-_]?key|secretkey|secret|passphrase|password|passwd|pgpassword|mysql_pwd|api[-_]?key|openai[-_]?key|access[-_]?key|private[-_]?key|signing[-_]?key|encryption[-_]?key|oauth2[-_]?bearer|token|auth(?![A-Za-z0-9_-]))";
 const SECRET_NAME_ONLY = new RegExp(`^${SECRET_NAMES}$`, "i");
@@ -66,6 +70,7 @@ const SENSITIVE_URL_QUERY_KEYS = new Set([
   "secret",
   "sig",
   "signature",
+  "subscription-key",
   "token",
   "x-amz-credential",
   "x-amz-security-token",
@@ -86,7 +91,7 @@ const SECRET_ARGUMENT_PREFIX = new RegExp(
     `(?<![A-Za-z0-9_-])["']?--?${SECRET_NAMES}["']?(?:[ \\t]*[:=][ \\t]*)` +
     `|(?<![A-Za-z0-9_-])--?${SECRET_NAMES}[^\\S\\r\\n]+` +
     `|(?<![A-Za-z0-9_-])["']?${SECRET_NAMES}["']?(?:[ \\t]*[:=][ \\t]*)` +
-    `|[?&](?:access_token|token|key|secret|password|auth|sig|signature|` +
+    `|[?&](?:access_token|auth|token|key|secret|password|subscription-key|sig|signature|` +
     `x-amz-signature|x-amz-credential|x-amz-security-token|` +
     `x-goog-signature|x-goog-credential|x-goog-security-token)=` +
     `)`,
@@ -174,7 +179,7 @@ const SECRET_PATTERNS = [
   },
   {
     pattern:
-      /([?&](?:access_token|token|key|secret|password)=)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^&\s"']+)/gi,
+      /([?&](?:access_token|token|key|secret|password|auth|subscription-key)=)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^&\s"']+)/gi,
     replacement: "$1[REDACTED]",
   },
   {
@@ -648,7 +653,7 @@ function lineMask(text, ranges) {
   return mask;
 }
 
-function markInlineCodeSpans(text, mask) {
+function markInlineCodeSpans(text, mask, delimiterLength = null) {
   let index = 0;
   while (index < text.length) {
     if (mask[index] || text[index] !== "`") {
@@ -660,6 +665,10 @@ function markInlineCodeSpans(text, mask) {
       runEnd += 1;
     }
     const runLength = runEnd - index;
+    if (delimiterLength !== null && runLength !== delimiterLength) {
+      index = runEnd;
+      continue;
+    }
     let cursor = runEnd;
     let closingEnd = -1;
     while (cursor < text.length) {
@@ -741,7 +750,170 @@ function maskedReadmeCode(text) {
   return pieces.join("");
 }
 
-function inlineCodeSpanRecords(text, blockRanges) {
+const MARKDOWN_RENDERED_LINK_START = /(!?)\[([^\]\r\n]*)\]\(/g;
+const MARKDOWN_RENDERED_REFERENCE_LINK =
+  /(!?)\[([^\]\r\n]+)\]\[[^\]\r\n]*\]/g;
+const MARKDOWN_RENDERED_SHORTCUT_LINK = /(!?)\[([^\]\r\n]+)\]/g;
+const HTML_RENDERED_TAG = /<\/?[A-Za-z][^>\r\n]*>/g;
+const RST_RENDERED_INTERPRETED_LINK = /`([^`\r\n]+)`_+/g;
+const RST_RENDERED_ROLE = /:([A-Za-z][A-Za-z0-9_-]*):`([^`\r\n]*)`/g;
+
+function markdownLinkDestinationEnd(text, start) {
+  let index = start;
+  let depth = 1;
+  let quote = "";
+  while (index < text.length) {
+    const character = text[index];
+    if (character === "\r" || character === "\n") {
+      return null;
+    }
+    if (character === "\\") {
+      index += 2;
+      continue;
+    }
+    if (quote) {
+      if (character === quote) {
+        quote = "";
+      }
+      index += 1;
+      continue;
+    }
+    if (character === '"' || character === "'") {
+      quote = character;
+      index += 1;
+      continue;
+    }
+    if (character === "(") {
+      depth += 1;
+    } else if (character === ")") {
+      depth -= 1;
+      if (depth === 0) {
+        return index + 1;
+      }
+    }
+    index += 1;
+  }
+  return null;
+}
+
+function stripMarkdownLinkDestinations(text) {
+  const pieces = [];
+  let cursor = 0;
+  let search = 0;
+  MARKDOWN_RENDERED_LINK_START.lastIndex = 0;
+  while (search < text.length) {
+    MARKDOWN_RENDERED_LINK_START.lastIndex = search;
+    const match = MARKDOWN_RENDERED_LINK_START.exec(text);
+    if (match === null) {
+      break;
+    }
+    const destinationEnd = markdownLinkDestinationEnd(
+      text,
+      match.index + match[0].length,
+    );
+    if (destinationEnd === null) {
+      search = match.index + match[0].length;
+      continue;
+    }
+    pieces.push(text.slice(cursor, match.index), match[2]);
+    cursor = destinationEnd;
+    search = destinationEnd;
+  }
+  if (!pieces.length) {
+    return text;
+  }
+  pieces.push(text.slice(cursor));
+  return pieces.join("");
+}
+
+function rstInterpretedLinkLabel(match, content) {
+  const pivot = content.lastIndexOf("<");
+  if (pivot >= 0 && content.endsWith(">")) {
+    return content.slice(0, pivot).replace(/[ \t]+$/, "");
+  }
+  return content;
+}
+
+function stripRenderedReferenceDefinitions(text, formatKind) {
+  const definition =
+    formatKind === "rst"
+      ? /^[ \t]*\.\.[ \t]+_[^:\r\n]+:/
+      : /^[ ]{0,3}\[[^\]\r\n]+\]:/;
+  return text
+    .split("\n")
+    .map((line) => (definition.test(line) ? "" : line))
+    .join("\n");
+}
+
+function renderedCodeMasked(text, formatKind) {
+  const ranges =
+    formatKind === "rst"
+      ? rstCodeBlockRecords(text).map(([start, end]) => [start, end])
+      : markdownCodeLineRanges(text);
+  const delimiterLength = formatKind === "rst" ? 2 : null;
+  const mask = lineMask(text, ranges);
+  markInlineCodeSpans(text, mask, delimiterLength);
+  const pieces = [];
+  for (let index = 0; index < text.length; index += 1) {
+    pieces.push(
+      mask[index] && text[index] !== "\n" ? " " : text[index],
+    );
+  }
+  return pieces.join("");
+}
+
+export function renderedReadmeText(text, formatHint = null) {
+  text = normalizedNewlines(text);
+  const formatKind = formatHint || readmeFormat(null, text);
+  text = stripRenderedReferenceDefinitions(text, formatKind);
+  if (formatKind === "rst") {
+    RST_RENDERED_ROLE.lastIndex = 0;
+    text = text.replace(RST_RENDERED_ROLE, "$2");
+    RST_RENDERED_INTERPRETED_LINK.lastIndex = 0;
+    text = text.replace(
+      RST_RENDERED_INTERPRETED_LINK,
+      rstInterpretedLinkLabel,
+    );
+  }
+  text = renderedCodeMasked(text, formatKind);
+  if (formatKind !== "rst") {
+    text = stripMarkdownLinkDestinations(text);
+    text = text.replace(MARKDOWN_RENDERED_REFERENCE_LINK, "$2");
+    text = text.replace(MARKDOWN_RENDERED_SHORTCUT_LINK, "$2");
+  }
+  text = text.replace(HTML_RENDERED_TAG, " ");
+  const lines = [];
+  for (let line of text.split("\n")) {
+    if (formatKind === "rst") {
+      if (RST_ADORNMENT.test(line)) {
+        lines.push("");
+        continue;
+      }
+      line = line.replace(
+        /^[ \t]*(?:[*+-]|[0-9]+[.)])[ \t]+/,
+        "",
+      );
+    } else {
+      line = line.replace(
+        /^[ \t]{0,3}(?:#{1,6}[ \t]*|>[ \t]?)/,
+        "",
+      );
+      line = line.replace(
+        /^[ \t]*(?:(?:[*+-]|[0-9]+[.)])[ \t]+|\[[ xX]\][ \t]+)/,
+        "",
+      );
+    }
+    line = line.replace(/[*~`]/g, "");
+    line = line.replace(
+      /(?<![A-Za-z0-9])_+|_(?![A-Za-z0-9])/g,
+      "",
+    );
+    lines.push(line);
+  }
+  return lines.join("\n").replace(/\s+/g, " ").trim();
+}
+
+function inlineCodeSpanRecords(text, blockRanges, delimiterLength = null) {
   const protectedRanges = lineMask(text, blockRanges);
   const records = [];
   let index = 0;
@@ -755,6 +927,10 @@ function inlineCodeSpanRecords(text, blockRanges) {
       runEnd += 1;
     }
     const runLength = runEnd - index;
+    if (delimiterLength !== null && runLength !== delimiterLength) {
+      index = runEnd;
+      continue;
+    }
     let cursor = runEnd;
     let closingStart = -1;
     let closingEnd = -1;
@@ -785,6 +961,202 @@ function inlineCodeSpanRecords(text, blockRanges) {
     index = closingEnd;
   }
   return records;
+}
+
+const INLINE_CODE_LANGUAGE = "inline";
+const INLINE_PROSE_PREFIX_LIMIT = 512;
+const INLINE_PROSE_SUFFIX_LIMIT = 512;
+const INLINE_CLAUSE_BREAK = /[.!?;]\s+/;
+const INLINE_NO_ARGUMENT_COMMANDS = new Set([
+  "nox",
+  "phpunit",
+  "pytest",
+  "rspec",
+  "tox",
+]);
+const INLINE_PROSE_HEADS = new Set([
+  "and",
+  "choose",
+  "copy",
+  "follow",
+  "install",
+  "note",
+  "open",
+  "or",
+  "read",
+  "require",
+  "requires",
+  "run",
+  "see",
+  "start",
+  "then",
+  "use",
+  "visit",
+]);
+const INLINE_VERSION_ARGUMENT =
+  /^(?:(?:[~^<>!=]=?|[vV]))?[0-9]+(?:\.[0-9A-Za-z-]+)*(?:\+[A-Za-z0-9.-]+)?$/;
+const INLINE_PREREQUISITE_CUE =
+  /\b(?:requires?|required|prerequisites?|needs?|dependencies|dependency|assumes?|must[ \t]+have|to[ \t]+run[ \t]+this)\b/i;
+const INLINE_REQUIREMENT_TAIL =
+  /^(?:(?:version[ \t]+)?v?[0-9]+(?:[.+\-][0-9A-Za-z]+)*(?:[ \t]*\+)?(?=$|[\s,.;:])|at[ \t]+least\b|minimum\b|or[ \t]+(?:later|newer|higher)\b|is[ \t]+(?:a[ \t]+)?(?:required|needed)\b|(?:a[ \t]+)?(?:required|needed)(?:[ \t]+dependency)?\b|prerequisite\b)/i;
+
+function upperBound(values, target) {
+  let low = 0;
+  let high = values.length;
+  while (low < high) {
+    const middle = low + Math.floor((high - low) / 2);
+    if (values[middle] <= target) {
+      low = middle + 1;
+    } else {
+      high = middle;
+    }
+  }
+  return low;
+}
+
+function inlineLineBoundaries(text) {
+  const starts = [0];
+  const ends = [];
+  for (let index = 0; index < text.length; index += 1) {
+    if (text[index] === "\n") {
+      ends.push(index);
+      starts.push(index + 1);
+    }
+  }
+  ends.push(text.length);
+  return { starts, ends };
+}
+
+function inlineProseContext(text, start, end, starts, ends) {
+  const lineIndex = upperBound(starts, start) - 1;
+  const lineStart = starts[lineIndex];
+  const lineEnd = ends[lineIndex];
+  const prefixStart = Math.max(
+    lineStart,
+    start - INLINE_PROSE_PREFIX_LIMIT,
+  );
+  const prefix = text
+    .slice(prefixStart, start)
+    .replace(/[` \t]+$/, "");
+  const prefixTruncated =
+    prefixStart > lineStart && !INLINE_CLAUSE_BREAK.test(prefix);
+  const suffixEnd = Math.min(
+    lineEnd,
+    end + INLINE_PROSE_SUFFIX_LIMIT,
+  );
+  const suffix = text
+    .slice(end, suffixEnd)
+    .replace(/^[` \t]+/, "");
+  const suffixTruncated = suffixEnd < lineEnd && !suffix;
+  return {
+    prefix,
+    suffix: suffix.slice(0, 120),
+    truncated: prefixTruncated || suffixTruncated,
+  };
+}
+
+function inlineCommandCandidate(
+  body,
+  prosePrefix = "",
+  proseSuffix = "",
+  contextTruncated = false,
+) {
+  if (contextTruncated) {
+    return null;
+  }
+  const clause = prosePrefix.split(/[.!?;]\s+/).pop();
+  if (INLINE_PREREQUISITE_CUE.test(clause)) {
+    return null;
+  }
+  const suffix = proseSuffix.replace(/^[ \t\r`]+/, "").slice(0, 120);
+  if (INLINE_REQUIREMENT_TAIL.test(suffix)) {
+    return null;
+  }
+  const found = commandLine(body, false);
+  if (!found) {
+    return null;
+  }
+  const records = shellWordRecords(found);
+  if (records === null) {
+    return null;
+  }
+  let commandIndex = 0;
+  while (
+    commandIndex < records.length &&
+    isShellAssignment(records[commandIndex].decoded)
+  ) {
+    commandIndex += 1;
+  }
+  if (commandIndex >= records.length) {
+    return null;
+  }
+  const executable = records[commandIndex].decoded;
+  const executableLower = commandBasename(executable);
+  if (
+    executableLower === null ||
+    INLINE_PROSE_HEADS.has(executableLower)
+  ) {
+    return null;
+  }
+  const argumentsList = records.slice(commandIndex + 1);
+  if (!argumentsList.length) {
+    if (executable.startsWith("./") || executable.startsWith("../")) {
+      return found;
+    }
+    if (INLINE_NO_ARGUMENT_COMMANDS.has(executableLower)) {
+      return found;
+    }
+    return null;
+  }
+  const firstArgument = argumentsList[0].decoded.toLowerCase();
+  if (PROSE_CONNECTORS.has(firstArgument)) {
+    return null;
+  }
+  if (INLINE_VERSION_ARGUMENT.test(firstArgument)) {
+    return null;
+  }
+  return found;
+}
+
+function inlineCommandEntries(text, blockRanges, delimiterLength = null) {
+  const starts = inlineLineBoundaries(text).starts;
+  const ends = inlineLineBoundaries(text).ends;
+  const entries = [];
+  for (const [start, end, body] of inlineCodeSpanRecords(
+    text,
+    blockRanges,
+    delimiterLength,
+  )) {
+    if (!body.trim()) {
+      continue;
+    }
+    const { prefix, suffix, truncated } = inlineProseContext(
+      text,
+      start,
+      end,
+      starts,
+      ends,
+    );
+    const candidate = inlineCommandCandidate(
+      body,
+      prefix,
+      suffix,
+      truncated,
+    );
+    if (candidate === null) {
+      continue;
+    }
+    const startLine = upperBound(starts, start) - 1;
+    const endLine =
+      upperBound(starts, Math.max(start, end - 1)) - 1;
+    entries.push([
+      startLine,
+      endLine,
+      INLINE_CODE_LANGUAGE,
+      candidate,
+    ]);
+  }
+  return entries;
 }
 
 function stripMarkdownFencedCode(text) {
@@ -1198,32 +1570,65 @@ function firstParagraphRst(text) {
 function rstQuickstartBlockSections(text) {
   const headingRecords = rstHeadingRecords(text);
   const codeRecords = rstCodeBlockRecords(text);
+  const inlineEntries = inlineCommandEntries(
+    text,
+    codeRecords.map(([start, end]) => [start, end]),
+    2,
+  );
   const selected = [];
+  let coveredUntil = -1;
   for (const [start, headingEnd, sectionEnd, , title] of headingRecords) {
-    if (!/quick\s*start|getting started|install|setup|first run/i.test(title)) {
-      continue;
-    }
-    if (
-      selected.some(
-        ([previousStart, previousEnd]) =>
-          previousStart < start && sectionEnd <= previousEnd,
-      )
-    ) {
+    if (!QUICKSTART_HEADING.test(title) || start < coveredUntil) {
       continue;
     }
     selected.push([start, sectionEnd, headingEnd, title]);
+    coveredUntil = sectionEnd;
   }
-  return selected.map(([, sectionEnd, headingEnd, title]) => [
-    title,
-    codeRecords
-      .filter(
-        ([codeStart, , language]) =>
-          headingEnd <= codeStart &&
-          codeStart < sectionEnd &&
-          SHELL_LANGS.has(language),
-      )
-      .map((record) => [record[2], record[3]]),
-  ]);
+  const result = [];
+  let blockIndex = 0;
+  let inlineIndex = 0;
+  for (const [, sectionEnd, headingEnd, title] of selected) {
+    while (
+      blockIndex < codeRecords.length &&
+      codeRecords[blockIndex][0] < headingEnd
+    ) {
+      blockIndex += 1;
+    }
+    while (
+      inlineIndex < inlineEntries.length &&
+      inlineEntries[inlineIndex][0] < headingEnd
+    ) {
+      inlineIndex += 1;
+    }
+    const entries = [];
+    while (
+      blockIndex < codeRecords.length &&
+      codeRecords[blockIndex][0] < sectionEnd
+    ) {
+      const [blockStart, , language, body] = codeRecords[blockIndex];
+      if (SHELL_LANGS.has(language)) {
+        entries.push([blockStart, language, body]);
+      }
+      blockIndex += 1;
+    }
+    while (
+      inlineIndex < inlineEntries.length &&
+      inlineEntries[inlineIndex][0] < sectionEnd
+    ) {
+      const [startLine, endLine, language, body] =
+        inlineEntries[inlineIndex];
+      inlineIndex += 1;
+      if (endLine < sectionEnd) {
+        entries.push([startLine, language, body]);
+      }
+    }
+    entries.sort((left, right) => left[0] - right[0]);
+    result.push([
+      title,
+      entries.map(([, language, body]) => [language, body]),
+    ]);
+  }
+  return result;
 }
 
 function rstQuickstartSections(text) {
@@ -1319,7 +1724,7 @@ function shellContinuationLines(body) {
     }
     buffer += line;
     if (shellBufferRequiresContinuation(buffer)) {
-      buffer += " ";
+      buffer += "\n";
       continue;
     }
     logical.push(buffer);
@@ -3281,6 +3686,44 @@ function redactCommandSegment(segment, depth = 0) {
     }
     return prefix + genericRedacted;
   }
+  if (command === "gh") {
+    const ghRecords = shellWordRecords(genericRedacted, depth + 1);
+    if (ghRecords === null) {
+      return wholeSegmentRedaction(segment);
+    }
+    const ghWords = ghRecords.map((record) =>
+      record.decoded.toLowerCase(),
+    );
+    if (ghWords.includes("secret") && ghWords.includes("set")) {
+      const redacted = redactOptionWordValues(
+        genericRedacted,
+        new Set(["--body"]),
+        new Set(["b"]),
+        GH_SECRET_SHORT_VALUE_OPTIONS,
+        depth + 1,
+      );
+      return redacted === null
+        ? wholeSegmentRedaction(segment)
+        : prefix + redacted;
+    }
+    return prefix + genericRedacted;
+  }
+  if (command === "dotnet") {
+    const dotnetRecords = shellWordRecords(genericRedacted, depth + 1);
+    if (dotnetRecords === null) {
+      return wholeSegmentRedaction(segment);
+    }
+    const dotnetWords = dotnetRecords.map((record) =>
+      record.decoded.toLowerCase(),
+    );
+    if (
+      dotnetWords.includes("user-secrets") &&
+      dotnetWords.includes("set")
+    ) {
+      return prefix + wholeSegmentRedaction(commandText);
+    }
+    return prefix + genericRedacted;
+  }
   if (command === "npm") {
     return (
       prefix +
@@ -3343,6 +3786,116 @@ function redactCommandSegment(segment, depth = 0) {
   return prefix + genericRedacted;
 }
 
+const GH_SECRET_SHORT_VALUE_OPTIONS = new Set([
+  "b",
+  "f",
+  "e",
+  "o",
+  "r",
+  "a",
+  "R",
+]);
+const GH_SECRET_LONG_VALUE_OPTIONS = new Set([
+  "--body",
+  "--env-file",
+  "--org",
+  "--repo",
+  "--app",
+  "--repos",
+]);
+
+function isStdinAlias(value) {
+  return (
+    ["-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"].includes(value) ||
+    /^\/proc\/[0-9]+\/fd\/0$/.test(value)
+  );
+}
+
+function valueMayResolveToStdin(value) {
+  return (
+    isStdinAlias(value) ||
+    value.startsWith("<(") ||
+    value.startsWith(">(") ||
+    value.includes("$") ||
+    value.includes("`")
+  );
+}
+
+function ghSecretSetUsesStdin(records) {
+  let foundBodyOrEnvFile = false;
+  let index = 1;
+  while (index < records.length) {
+    const decoded = records[index].decoded;
+    const lowered = decoded.toLowerCase();
+    if (lowered === "--") {
+      break;
+    }
+    if (lowered.startsWith("--")) {
+      const separator = decoded.indexOf("=");
+      const option = (
+        separator < 0 ? decoded : decoded.slice(0, separator)
+      ).toLowerCase();
+      if (option === "--body" || option === "--env-file") {
+        foundBodyOrEnvFile = true;
+        if (separator >= 0) {
+          const value = decoded.slice(separator + 1);
+          if (!value || valueMayResolveToStdin(value)) {
+            return true;
+          }
+          index += 1;
+          continue;
+        }
+        if (index + 1 >= records.length) {
+          return true;
+        }
+        const value = records[index + 1].decoded;
+        if (!value || valueMayResolveToStdin(value)) {
+          return true;
+        }
+        index += 2;
+        continue;
+      }
+      if (separator < 0 && GH_SECRET_LONG_VALUE_OPTIONS.has(option)) {
+        index += 2;
+        continue;
+      }
+      index += 1;
+      continue;
+    }
+    if (decoded.startsWith("-") && decoded.length > 1) {
+      let offset = 1;
+      while (offset < decoded.length) {
+        const option = decoded[offset];
+        if (GH_SECRET_SHORT_VALUE_OPTIONS.has(option)) {
+          let value = decoded.slice(offset + 1);
+          if (value.startsWith("=")) {
+            value = value.slice(1);
+          }
+          if (option === "b" || option === "f") {
+            foundBodyOrEnvFile = true;
+            if (!value) {
+              if (index + 1 >= records.length) {
+                return true;
+              }
+              value = records[index + 1].decoded;
+              index += 1;
+            }
+            if (!value || valueMayResolveToStdin(value)) {
+              return true;
+            }
+          } else if (!value && index + 1 < records.length) {
+            index += 1;
+          }
+          break;
+        }
+        offset += 1;
+      }
+    }
+    index += 1;
+  }
+  return !foundBodyOrEnvFile;
+}
+
 function usesPasswordStdin(segment, command = null, depth = 0) {
   if (depth >= MAX_SHELL_DEPTH) {
     return true;
@@ -3402,11 +3955,20 @@ function usesPasswordStdin(segment, command = null, depth = 0) {
     });
   }
   if (command === "gh") {
-    return (
-      words.includes("auth") &&
-      words.includes("login") &&
-      words.includes("--with-token")
-    );
+    if (words.includes("auth") && words.includes("login")) {
+      return words.some(
+        (word) =>
+          word === "--with-token" ||
+          (word.startsWith("--with-token=") &&
+            ["true", "1", "yes", "on", "t"].includes(
+              word.split("=")[1],
+            )),
+      );
+    }
+    if (words.includes("secret") && words.includes("set")) {
+      return ghSecretSetUsesStdin(records);
+    }
+    return false;
   }
   if (command === "chpasswd") {
     return true;
@@ -3432,6 +3994,7 @@ function commandSegments(text, depth = 0) {
   const separators = ";&|\r\n";
   const grouping = "{}()";
   const delimiters = " \t\r\n;&|()";
+  let wordBoundary = true;
   while (index < text.length) {
     const character = text[index];
     if (character === "\\") {
@@ -3439,6 +4002,7 @@ function commandSegments(text, depth = 0) {
         break;
       }
       index += 2;
+      wordBoundary = false;
       continue;
     }
     if (character === "$" && text.startsWith("$'", index)) {
@@ -3453,6 +4017,7 @@ function commandSegments(text, depth = 0) {
         break;
       }
       index = nextIndex;
+      wordBoundary = false;
       continue;
     }
     if (character === "$" && text.startsWith("$(", index)) {
@@ -3465,6 +4030,7 @@ function commandSegments(text, depth = 0) {
         break;
       }
       index = nextIndex;
+      wordBoundary = false;
       continue;
     }
     if (character === "'" || character === '"') {
@@ -3479,6 +4045,7 @@ function commandSegments(text, depth = 0) {
         break;
       }
       index = nextIndex;
+      wordBoundary = false;
       continue;
     }
     if (character === "`") {
@@ -3494,6 +4061,20 @@ function commandSegments(text, depth = 0) {
         break;
       }
       index = nextIndex;
+      wordBoundary = false;
+      continue;
+    }
+    if (character === "#" && wordBoundary) {
+      if (index > start && text.slice(start, index).trim()) {
+        segments.push([start, index]);
+      }
+      const newline = text.indexOf("\n", index);
+      if (newline < 0) {
+        break;
+      }
+      index = newline + 1;
+      start = index;
+      wordBoundary = true;
       continue;
     }
     const isRedirectionAmpersand =
@@ -3525,8 +4106,10 @@ function commandSegments(text, depth = 0) {
       }
       index += 1;
       start = index;
+      wordBoundary = true;
       continue;
     }
+    wordBoundary = delimiters.includes(character) || "<>".includes(character);
     index += 1;
   }
   if (start < text.length) {
@@ -3543,6 +4126,7 @@ function shellGroupRecords(text, depth = 0) {
   const stack = [];
   const delimiters = " \t\r\n;&|()";
   let index = 0;
+  let wordBoundary = true;
   while (index < text.length) {
     const character = text[index];
     if (character === "\\") {
@@ -3550,6 +4134,7 @@ function shellGroupRecords(text, depth = 0) {
         break;
       }
       index += 2;
+      wordBoundary = false;
       continue;
     }
     if (character === "$" && text.startsWith("$'", index)) {
@@ -3564,6 +4149,7 @@ function shellGroupRecords(text, depth = 0) {
         break;
       }
       index = nextIndex;
+      wordBoundary = false;
       continue;
     }
     if (character === "$" && text.startsWith("$(", index)) {
@@ -3576,6 +4162,7 @@ function shellGroupRecords(text, depth = 0) {
         break;
       }
       index = nextIndex;
+      wordBoundary = false;
       continue;
     }
     if (character === "'" || character === '"') {
@@ -3590,6 +4177,7 @@ function shellGroupRecords(text, depth = 0) {
         break;
       }
       index = nextIndex;
+      wordBoundary = false;
       continue;
     }
     if (character === "`") {
@@ -3605,6 +4193,16 @@ function shellGroupRecords(text, depth = 0) {
         break;
       }
       index = nextIndex;
+      wordBoundary = false;
+      continue;
+    }
+    if (character === "#" && wordBoundary) {
+      const newline = text.indexOf("\n", index);
+      if (newline < 0) {
+        break;
+      }
+      index = newline + 1;
+      wordBoundary = true;
       continue;
     }
     let isGroupOpen = false;
@@ -3626,6 +4224,7 @@ function shellGroupRecords(text, depth = 0) {
       const groupId = groups.length;
       groups.push([index, null, parent]);
       stack.push([character, groupId]);
+      wordBoundary = true;
       index += 1;
       continue;
     }
@@ -3636,6 +4235,8 @@ function shellGroupRecords(text, depth = 0) {
         groups[groupId][1] = index;
       }
     }
+    wordBoundary =
+      delimiters.includes(character) || "<>{}".includes(character);
     index += 1;
   }
   for (const [, groupId] of stack) {
@@ -3644,8 +4245,20 @@ function shellGroupRecords(text, depth = 0) {
   return groups;
 }
 
+function isCommentOnlySegment(segment) {
+  const stripped = segment
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  return stripped.length > 0 && stripped.every((line) => line.startsWith("#"));
+}
+
+function stripShellCommentLines(text) {
+  return text.replace(/(^|[ \t;&|(){}])#[^\n]*/gm, "$1");
+}
+
 function isPipelineSeparator(gap) {
-  const compact = gap.replace(/[\s{}()]+/g, "");
+  const compact = stripShellCommentLines(gap).replace(/[\s{}()]+/g, "");
   if (compact === "|" || compact === "|&") {
     return true;
   }
@@ -3859,8 +4472,8 @@ function redactCommandCredentials(text, depth = 0) {
 }
 
 export function sanitizeEvidence(text, limit = 180) {
-  let value = shellContinuationLines(text).join(" ");
-  value = stripControlCharacters(value);
+  let value = shellContinuationLines(text).join("\n");
+  value = value.replace(CONTROL_CHARACTERS_PRESERVING_NEWLINES, " ");
   try {
     value = value.replace(URI_USERINFO, "$1[REDACTED]@");
     value = redactCommandCredentials(value);
@@ -4506,49 +5119,82 @@ function markdownQuickstartBlockSections(text) {
   const lines = normalizedLines(text);
   const headings = markdownHeadingRecords(text);
   const blocks = markdownCodeBlockRecords(text);
+  const sectionEnds = new Array(headings.length).fill(lines.length);
+  const openSections = [];
+  for (let index = 0; index < headings.length; index += 1) {
+    const [start, , level] = headings[index];
+    while (
+      openSections.length &&
+      headings[openSections[openSections.length - 1]][2] >= level
+    ) {
+      sectionEnds[openSections.pop()] = start;
+    }
+    openSections.push(index);
+  }
   const sections = [];
+  let coveredUntil = -1;
   for (
     let headingIndex = 0;
     headingIndex < headings.length;
     headingIndex += 1
   ) {
-    const [start, headingEnd, level, title] = headings[headingIndex];
-    if (!/quick\s*start|getting started|install|setup|first run/i.test(title)) {
+    const [start, headingEnd, , title] = headings[headingIndex];
+    if (!QUICKSTART_HEADING.test(title) || start < coveredUntil) {
       continue;
     }
-    let sectionEnd = lines.length;
-    for (
-      let laterIndex = headingIndex + 1;
-      laterIndex < headings.length;
-      laterIndex += 1
+    const sectionEnd = sectionEnds[headingIndex];
+    sections.push([start, sectionEnd, headingEnd, title]);
+    coveredUntil = sectionEnd;
+  }
+  const inlineEntries = inlineCommandEntries(
+    text,
+    blocks.map(([start, end]) => [start, end]),
+  );
+  const result = [];
+  let blockIndex = 0;
+  let inlineIndex = 0;
+  for (const [, sectionEnd, headingEnd, title] of sections) {
+    while (
+      blockIndex < blocks.length &&
+      blocks[blockIndex][0] < headingEnd
     ) {
-      const [laterStart, , laterLevel] = headings[laterIndex];
-      if (laterLevel <= level) {
-        sectionEnd = laterStart;
-        break;
+      blockIndex += 1;
+    }
+    while (
+      inlineIndex < inlineEntries.length &&
+      inlineEntries[inlineIndex][0] < headingEnd
+    ) {
+      inlineIndex += 1;
+    }
+    const entries = [];
+    while (
+      blockIndex < blocks.length &&
+      blocks[blockIndex][0] < sectionEnd
+    ) {
+      const [blockStart, , language, body] = blocks[blockIndex];
+      if (SHELL_LANGS.has(language)) {
+        entries.push([blockStart, language, body]);
+      }
+      blockIndex += 1;
+    }
+    while (
+      inlineIndex < inlineEntries.length &&
+      inlineEntries[inlineIndex][0] < sectionEnd
+    ) {
+      const [startLine, endLine, language, body] =
+        inlineEntries[inlineIndex];
+      inlineIndex += 1;
+      if (endLine < sectionEnd) {
+        entries.push([startLine, language, body]);
       }
     }
-    if (
-      sections.some(
-        ([previousStart, previousEnd]) =>
-          previousStart < start && start < previousEnd,
-      )
-    ) {
-      continue;
-    }
-    sections.push([start, sectionEnd, headingEnd, title]);
+    entries.sort((left, right) => left[0] - right[0]);
+    result.push([
+      title,
+      entries.map(([, language, body]) => [language, body]),
+    ]);
   }
-  return sections.map(([, sectionEnd, headingEnd, title]) => [
-    title,
-    blocks
-      .filter(
-        ([blockStart, , language]) =>
-          headingEnd <= blockStart &&
-          blockStart < sectionEnd &&
-          SHELL_LANGS.has(language),
-      )
-      .map((record) => [record[2], record[3]]),
-  ]);
+  return result;
 }
 
 function quickstartSections(text) {
@@ -4930,7 +5576,9 @@ function commandLine(body, requireKnownCommand, promptOnly = false) {
       continue;
     }
     const match =
-      /^([A-Za-z][A-Za-z0-9_.+-]*|\.{1,2}\/\S+)(?:\s+(.+))?$/.exec(command);
+      /^([A-Za-z][A-Za-z0-9_.+-]*|\.{1,2}\/\S+)(?:\s+([\s\S]+))?$/.exec(
+        command,
+      );
     if (!match) {
       continue;
     }
@@ -4954,25 +5602,174 @@ function commandLine(body, requireKnownCommand, promptOnly = false) {
 }
 
 export function firstRunnableCommand(blocks) {
-  const entries = [...(blocks ?? [])].map((block) =>
-    Array.isArray(block) ? [block[0], block[1]] : [null, block],
-  );
-  for (const [, body] of entries) {
+  const entries = normalizedRunnableEntries(blocks);
+  for (const [language, body] of entries) {
+    if (language === INLINE_CODE_LANGUAGE) {
+      continue;
+    }
     const found = commandLine(body, true);
     if (found) {
-      return found;
+      return language === "cmd" ? "[REDACTED]" : found;
     }
   }
   for (const [language, body] of entries) {
+    if (language === INLINE_CODE_LANGUAGE) {
+      const found = inlineCommandCandidate(body);
+      if (found) {
+        return found;
+      }
+      continue;
+    }
     const found =
       language === null || PERMISSIVE_SHELL_LANGS.has(language)
         ? commandLine(body, false)
         : commandLine(body, false, true);
     if (found) {
-      return found;
+      return language === "cmd" ? "[REDACTED]" : found;
     }
   }
   return null;
+}
+
+function normalizedRunnableEntries(items) {
+  return [...(items ?? [])].map((block) =>
+    Array.isArray(block) ? [block[0], block[1]] : [null, block],
+  );
+}
+
+function firstRunnableCommandWithContext(
+  blocks,
+  credentialContext = [],
+) {
+  const entries = normalizedRunnableEntries(blocks);
+  const contextEntries = normalizedRunnableEntries(credentialContext);
+  const findCandidate = (language, body) => {
+    if (language === INLINE_CODE_LANGUAGE) {
+      return inlineCommandCandidate(body);
+    }
+    const found =
+      language === null || PERMISSIVE_SHELL_LANGS.has(language)
+        ? commandLine(body, false)
+        : commandLine(body, false, true);
+    return found && language === "cmd" ? "[REDACTED]" : found;
+  };
+
+  let detected = null;
+  for (let index = 0; index < entries.length; index += 1) {
+    const [language, body] = entries[index];
+    if (language === INLINE_CODE_LANGUAGE) {
+      continue;
+    }
+    const found = commandLine(body, true);
+    if (found) {
+      detected = [
+        index,
+        body,
+        language === "cmd" ? "[REDACTED]" : found,
+      ];
+      break;
+    }
+  }
+  if (detected === null) {
+    for (let index = 0; index < entries.length; index += 1) {
+      const [language, body] = entries[index];
+      const found = findCandidate(language, body);
+      if (found) {
+        detected = [index, body, found];
+        break;
+      }
+    }
+  }
+  if (detected === null) {
+    return null;
+  }
+
+  const normalizedBodies = [...entries, ...contextEntries].map(
+    ([, body]) =>
+      body.replace(/\r\n/g, "\n").replace(/\r/g, "\n"),
+  );
+  if (!normalizedBodies.length) {
+    return null;
+  }
+  let boundaryLine = "# LOGICAL_SHELL_BLOCK_BOUNDARY";
+  while (normalizedBodies.some((body) => body.includes(boundaryLine))) {
+    boundaryLine += "_";
+  }
+  const boundary = `\n${boundaryLine}\n`;
+  const combined = normalizedBodies.join(boundary);
+  const redactedCombined = redactCommandCredentials(combined);
+  let redactedBodies;
+  if (redactedCombined === "[REDACTED]") {
+    redactedBodies = normalizedBodies.map(() => "[REDACTED]");
+  } else {
+    const redactedNormalized = redactedCombined
+      .replace(/\r\n/g, "\n")
+      .replace(/\r/g, "\n");
+    const chunks = redactedNormalized.split(boundary);
+    redactedBodies =
+      chunks.length === normalizedBodies.length
+        ? chunks
+        : normalizedBodies.map(() => "[REDACTED]");
+  }
+  const redactedTargetBodies = redactedBodies.slice(0, entries.length);
+
+  const redactCandidate = (body, redactedBody, candidate) => {
+    const logicalLines = shellContinuationLines(body);
+    let candidateIndex = null;
+    for (let index = 0; index < logicalLines.length; index += 1) {
+      let line = logicalLines[index].trim();
+      if (!line || line.startsWith("#") || line.startsWith("//")) {
+        continue;
+      }
+      line = line.replace(/^(?:\$\s+|>\s+)/, "");
+      if (line === candidate) {
+        candidateIndex = index;
+        break;
+      }
+    }
+    if (candidateIndex === null) {
+      return "[REDACTED]";
+    }
+    const prefix = logicalLines
+      .slice(0, candidateIndex)
+      .map((line) => `${line}\n`)
+      .join("");
+    const redacted = redactedBody;
+    if (redacted === "[REDACTED]") {
+      return redacted;
+    }
+    const prefixNewlines = (prefix.match(/\n/g) ?? []).length;
+    const normalizedBody = body
+      .replace(/\r\n/g, "\n")
+      .replace(/\r/g, "\n");
+    if (
+      (redacted.match(/\n/g) ?? []).length !==
+      (normalizedBody.match(/\n/g) ?? []).length
+    ) {
+      return redacted.trim();
+    }
+    const candidateNewlines = (
+      logicalLines[candidateIndex].match(/\n/g) ?? []
+    ).length;
+    const lines = redacted.split("\n");
+    const candidateEnd =
+      prefixNewlines + candidateNewlines + 1;
+    if (candidateEnd > lines.length) {
+      return redacted.trim();
+    }
+    const candidateText = lines
+      .slice(prefixNewlines, candidateEnd)
+      .join("\n")
+      .trim();
+    return candidateText.replace(/^(?:\$\s+|>\s+)/, "");
+  };
+
+  const [index, body, found] = detected;
+  return redactCandidate(
+    body,
+    redactedTargetBodies[index],
+    found,
+  );
 }
 
 const TEST_COMMAND_HEADS = new Set([
@@ -5663,9 +6460,19 @@ function verdictFor(score) {
   return "Not ready for a cold visitor";
 }
 
-export function auditRepository({ files, contents, target = "public repository" }) {
+export function auditRepository({
+  files,
+  contents,
+  target = "public repository",
+  truncatedFiles = [],
+}) {
   const normalizedFiles = normalizeFiles(files);
   const index = contentIndex(contents);
+  const truncatedFileSet = new Set(
+    [...(truncatedFiles ?? [])].map((path) =>
+      cleanPath(path).toLowerCase(),
+    ),
+  );
   const readme = firstMatch(
     normalizedFiles,
     (path) => !path.includes("/") && README_NAMES.has(lname(path)),
@@ -5673,6 +6480,7 @@ export function auditRepository({ files, contents, target = "public repository" 
   const readmeText = readText(index, readme);
   const format = readmeFormat(readme, readmeText);
   const readmeVisible = visibleReadme(readmeText);
+  const readmeOverview = renderedReadmeText(readmeVisible, format);
   const headings =
     format === "rst"
       ? rstHeadings(readmeVisible)
@@ -5689,11 +6497,30 @@ export function auditRepository({ files, contents, target = "public repository" 
     title,
     entries.map(([, body]) => body),
   ]);
+  const blockRanges =
+    format === "rst"
+      ? rstCodeBlockRecords(readmeVisible).map(([start, end]) => [
+          start,
+          end,
+        ])
+      : markdownCodeBlockRecords(readmeVisible).map(([start, end]) => [
+          start,
+          end,
+        ]);
+  const inlineContext = inlineCommandEntries(
+    readmeVisible,
+    blockRanges,
+    format === "rst" ? 2 : null,
+  );
   const paragraph =
     format === "rst"
-      ? firstParagraphRst(readmeVisible)
-      : firstParagraph(readmeVisible);
+      ? renderedReadmeText(firstParagraphRst(readmeVisible), format)
+      : renderedReadmeText(firstParagraph(readmeVisible), format);
   const shellBlocks = blocks.filter(([lang]) => SHELL_LANGS.has(lang));
+  const credentialContext = [
+    ...shellBlocks,
+    ...inlineContext.map(([, , language, body]) => [language, body]),
+  ];
   const signals = [];
 
   const add = (
@@ -5719,8 +6546,8 @@ export function auditRepository({ files, contents, target = "public repository" 
   };
 
   if (
-    readmeVisible &&
-    readmeVisible.length >= 300 &&
+    readmeOverview &&
+    readmeOverview.length >= 300 &&
     paragraph.length >= 40
   ) {
     add(
@@ -5793,12 +6620,22 @@ export function auditRepository({ files, contents, target = "public repository" 
   }
 
   const quickHeading = quickSections.length ? quickSections[0][0] : null;
-  const quickRunnable = quickBlockSections
-    .map(([title, sectionBlocks]) => [
-      title,
-      firstRunnableCommand(sectionBlocks),
-    ])
-    .find(([, command]) => command);
+  let quickRunnable = null;
+  let quickCommand = null;
+  for (const [title, sectionBlocks] of quickBlockSections) {
+    const candidateCommand = firstRunnableCommandWithContext(
+      sectionBlocks,
+      credentialContext,
+    );
+    if (candidateCommand) {
+      quickCommand = candidateCommand;
+      quickRunnable = [
+        title,
+        sanitizeEvidence(candidateCommand, 500),
+      ];
+      break;
+    }
+  }
   if (quickRunnable) {
     add(
       "quickstart",
@@ -5834,7 +6671,16 @@ export function auditRepository({ files, contents, target = "public repository" 
     );
   }
 
-  const runnableCommand = firstRunnableCommand(shellBlocks);
+  const inlineRunnableBlocks = inlineContext.map(
+    ([, , language, body]) => [language, body],
+  );
+  let runnableCommand = firstRunnableCommandWithContext(
+    [...shellBlocks, ...inlineRunnableBlocks],
+    credentialContext,
+  );
+  if (runnableCommand === null && quickCommand !== null) {
+    runnableCommand = quickCommand;
+  }
   const examplesFile = firstMatch(
     normalizedFiles,
     (path) =>
@@ -5917,9 +6763,23 @@ export function auditRepository({ files, contents, target = "public repository" 
     );
   }
 
-  const testFile = firstMatch(normalizedFiles, (path) =>
-    isTestFile(path, readText(index, path)),
-  );
+  let testFile = null;
+  let truncatedTestCandidate = null;
+  for (const path of normalizedFiles) {
+    if (!isTestFile(path)) {
+      continue;
+    }
+    if (isTestFile(path, readText(index, path))) {
+      testFile = path;
+      break;
+    }
+    if (
+      truncatedTestCandidate === null &&
+      truncatedFileSet.has(cleanPath(path).toLowerCase())
+    ) {
+      truncatedTestCandidate = path;
+    }
+  }
   const readmeTests = readmeHasTestCommand(readmeVisible, format);
   if (testFile || readmeTests) {
     add(
@@ -5931,6 +6791,17 @@ export function auditRepository({ files, contents, target = "public repository" 
       10,
       testFile || `${readme}: documented test command`,
       "",
+    );
+  } else if (truncatedTestCandidate) {
+    add(
+      "verification",
+      "Proof",
+      SIGNAL_LABELS.verification,
+      "warn",
+      0,
+      10,
+      truncatedTestCandidate,
+      "The test file was truncated before its markers could be checked; review it manually or reduce its size.",
     );
   } else {
     add(
@@ -6108,8 +6979,18 @@ export function auditRepository({ files, contents, target = "public repository" 
     /^\.github\/issue_template\//i.test(path),
   );
   const manifestSupport = manifestSupportEvidence(normalizedFiles, index);
+  const supportHeadings = new Set([
+    "support",
+    "security",
+    "help",
+    "faq",
+    "faqs",
+    "getting help",
+  ]);
   const supportSection = headings.some((heading) =>
-    /\b(?:security|support|help|faqs?|getting help)\b/i.test(heading),
+    supportHeadings.has(
+      heading.trim().replace(/\s+/g, " ").toLowerCase(),
+    ),
   );
   const supportEvidence =
     supportFile ||

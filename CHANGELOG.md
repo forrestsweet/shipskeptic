@@ -2,6 +2,35 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.4.36 - 2027-01-02
+
+- Redacted URL `auth` and `subscription-key` query values and whole
+  `dotnet user-secrets set` commands while leaving `dotnet user-secrets list`
+  readable.
+- Recognized every `gh secret set` body and stdin form, including `--body -`,
+  attached or clustered short options, variables, process substitution, and
+  explicit body values that should not erase an independent pipeline producer;
+  `--body` values are redacted in command evidence.
+- Associated shell comments and multiline pipelines with the right command so
+  secret-bearing producers remain redacted without hiding unrelated text.
+- Measured README overview length from rendered text, removing Markdown and RST
+  link destinations, reference definitions, emphasis markers, and HTML tags so
+  long URLs cannot inflate the overview score.
+- Counted inline commands outside Quickstart as runnable, capped `cmd` fenced
+  block evidence at `[REDACTED]`, and reported truncated test files as `warn/0`
+  instead of claiming no tests exist.
+- Required README support routes to use one of the six exact heading titles:
+  `Support`, `Security`, `Help`, `FAQ`, `FAQs`, or `Getting Help`.
+- Escaped `::` and stripped control characters from CLI repository-access
+  errors before writing to stderr.
+- Hardened the browser reader to stop and cancel oversized response streams at
+  the byte limit, preserve valid UTF-8 prefixes, and surface `truncatedFiles`
+  plus an aggregate warning to the audit.
+- Expanded verification to 260 Python tests (one host-specific skip) and 112
+  dependency-free Node tests; the self-audit remains 100/100.
+- Prepared with Codex/OpenAI assistance, with changes reviewed and verified
+  before release.
+
 ## 0.4.35 - 2027-01-02
 
 - Redacted percent-encoded sensitive URL query keys while preserving existing

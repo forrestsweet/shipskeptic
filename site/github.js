@@ -349,27 +349,49 @@ export function selectContentPaths(files) {
 async function readTextCapped(response) {
   if (!response.body?.getReader) {
     const text = await response.text();
-    return text.slice(0, MAX_TEXT_BYTES);
+    const bytes = new TextEncoder().encode(text);
+    if (bytes.byteLength <= MAX_TEXT_BYTES) {
+      return { text, truncated: false };
+    }
+    const decoder = new TextDecoder();
+    return {
+      text: decoder.decode(bytes.slice(0, MAX_TEXT_BYTES), {
+        stream: true,
+      }),
+      truncated: true,
+    };
   }
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
-  let total = 0;
+  let totalBytes = 0;
   let text = "";
-  while (total < MAX_TEXT_BYTES) {
+  let truncated = false;
+  while (true) {
     const { done, value } = await reader.read();
     if (done) {
       break;
     }
-    const remaining = MAX_TEXT_BYTES - total;
-    const chunk = value.byteLength > remaining ? value.slice(0, remaining) : value;
-    text += decoder.decode(chunk, { stream: true });
-    total += chunk.byteLength;
+    if (!value?.byteLength) {
+      continue;
+    }
+    const remaining = MAX_TEXT_BYTES - totalBytes;
+    if (value.byteLength > remaining) {
+      if (remaining > 0) {
+        const chunk = value.slice(0, remaining);
+        text += decoder.decode(chunk, { stream: true });
+        totalBytes += chunk.byteLength;
+      }
+      truncated = true;
+      await reader.cancel();
+      break;
+    }
+    text += decoder.decode(value, { stream: true });
+    totalBytes += value.byteLength;
   }
-  text += decoder.decode();
-  if (total >= MAX_TEXT_BYTES) {
-    await reader.cancel();
+  if (!truncated) {
+    text += decoder.decode();
   }
-  return text;
+  return { text, truncated };
 }
 
 function rawUrl(owner, repo, ref, path) {
@@ -526,15 +548,16 @@ export async function loadPublicRepository({
     `Reading ${selection.paths.length} ${selection.paths.length === 1 ? "file" : "files"} without executing repository code...`,
   );
   const contents = {};
+  const truncatedFiles = [];
   const reads = await mapLimit(selection.paths, 5, async (path) => {
     try {
-      const text = await fetchRawText(
+      const result = await fetchRawText(
         fetchImpl,
         rawUrl(owner, repo, rawRef, path),
         signal,
         timeoutMs,
       );
-      return { path, ok: true, text };
+      return { path, ok: true, ...result };
     } catch (error) {
       if (error?.name === "AbortError") {
         throw error;
@@ -549,9 +572,18 @@ export async function loadPublicRepository({
   for (const result of reads) {
     if (result.ok) {
       contents[result.path] = result.text;
+      if (result.truncated) {
+        truncatedFiles.push(result.path);
+      }
     } else {
       warnings.push(`Could not read ${result.path}: ${result.message}`);
     }
+  }
+  if (truncatedFiles.length) {
+    const noun = truncatedFiles.length === 1 ? "file was" : "files were";
+    warnings.push(
+      `${truncatedFiles.length} ${noun} truncated at ${MAX_TEXT_BYTES} bytes; content beyond that limit was ignored (first: ${truncatedFiles[0]}).`,
+    );
   }
 
   return {
@@ -559,6 +591,7 @@ export async function loadPublicRepository({
     files,
     contents,
     warnings,
+    truncatedFiles,
     rawRef,
     treeSha: tree.sha,
   };

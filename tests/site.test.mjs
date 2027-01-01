@@ -6,6 +6,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+  MAX_TEXT_BYTES,
   VERSION,
   auditRepository,
   fencedBlocks,
@@ -16,6 +17,7 @@ import {
   markdownHeadings,
   parseRepositoryTarget,
   prioritizedFixes,
+  renderedReadmeText,
   rstHeadings,
   sanitizeEvidence,
   toMarkdown,
@@ -602,6 +604,66 @@ test("percent-encoded sensitive URL query keys are redacted", () => {
   );
 });
 
+test("auth and subscription-key URL query values are redacted", () => {
+  const cases = [
+    [
+      "curl 'https://example.invalid/?auth=fixture-auth'",
+      "curl 'https://example.invalid/?auth=[REDACTED]'",
+    ],
+    [
+      "curl 'https://example.invalid/?subscription-key=fixture-key'",
+      "curl 'https://example.invalid/?subscription-key=[REDACTED]'",
+    ],
+    [
+      "curl 'https://example.invalid/?auth=$VALUE'",
+      "curl 'https://example.invalid/?auth=[REDACTED]'",
+    ],
+  ];
+
+  for (const [command, expected] of cases) {
+    assert.equal(sanitizeEvidence(command, 500), expected, command);
+  }
+});
+
+test("dotnet user-secrets set is fully redacted while list stays visible", () => {
+  for (const command of [
+    "dotnet user-secrets set Token fixture-value",
+    "dotnet user-secrets set Token fixture-value --project demo.csproj",
+  ]) {
+    assert.equal(sanitizeEvidence(command, 500), "[REDACTED]", command);
+  }
+  for (const command of [
+    "dotnet user-secrets list",
+    "dotnet user-secrets list --project demo.csproj",
+  ]) {
+    assert.equal(sanitizeEvidence(command, 500), command);
+  }
+});
+
+test("gh secret set body and stdin forms are redacted", () => {
+  for (const command of [
+    "gh secret set TOKEN --body -",
+    "gh secret set TOKEN --body=-",
+    "gh secret set TOKEN -b -",
+    "gh secret set TOKEN -b-",
+    'gh secret set TOKEN --body "$VALUE"',
+    "gh secret set TOKEN --body <(printf %s secret)",
+  ]) {
+    assert.equal(sanitizeEvidence(command, 500), "[REDACTED]", command);
+  }
+  assert.equal(
+    sanitizeEvidence("printf 'p' | gh secret set TOKEN --body=literal", 500),
+    "printf 'p' | gh secret set TOKEN --body=[REDACTED]",
+  );
+  assert.equal(
+    sanitizeEvidence(
+      "gh secret set TOKEN --body literal --repo owner/repo --env-file .env",
+      500,
+    ),
+    "gh secret set TOKEN --body [REDACTED] --repo owner/repo --env-file .env",
+  );
+});
+
 test("chpasswd and passwd stdin options redact only sensitive forms", () => {
   for (const command of [
     "echo fixture-password | chpasswd",
@@ -1013,7 +1075,7 @@ test("Markdown fences match markers and lengths and preserve info languages", ()
     "# hidden code\n" +
     "```\n";
 
-  assert.equal(VERSION, "0.4.35");
+  assert.equal(VERSION, "0.4.36");
   assert.deepEqual(markdownHeadings(markdown), ["Top", "Bottom"]);
   assert.deepEqual(fencedBlocks(markdown), [
     ["bash", "# hidden\n~~~\n# still hidden"],
@@ -1374,7 +1436,7 @@ test("Python test classes require a real test method", () => {
   );
 });
 
-test("JavaScript regex literals do not count as test evidence", () => {
+test("JavaScript regex literals and property calls do not count as test evidence", () => {
   const assess = (source) =>
     auditRepository({
       files: ["tests/helper.js"],
@@ -1386,6 +1448,8 @@ test("JavaScript regex literals do not count as test evidence", () => {
   `;
 
   assert.equal(assess(hidden).status, "fail");
+  assert.equal(assess("const result = object.test(value);").status, "fail");
+  assert.equal(assess('test("works", () => {});').status, "pass");
   assert.equal(
     assess("const total = 10; const result = total / test();").status,
     "pass",
@@ -1412,6 +1476,25 @@ test("PHP test evidence requires methods, docblocks, or test filenames", () => {
     ).status,
     "pass",
   );
+});
+
+test("truncated test files produce an explicit verification warning", () => {
+  const report = auditRepository({
+    files: ["README.md", "tests/helper.js"],
+    contents: {
+      "README.md": "# Demo\n\nA short but honest project README.\n",
+      "tests/helper.js": "const value = 1;\n",
+    },
+    truncatedFiles: ["tests/helper.js"],
+  });
+  const verification = report.signals.find(
+    (signal) => signal.id === "verification",
+  );
+
+  assert.equal(verification.status, "warn");
+  assert.equal(verification.points, 0);
+  assert.equal(verification.evidence, "tests/helper.js");
+  assert.match(verification.fix, /truncated/i);
 });
 
 test("test marker parsing stays linear on trailing whitespace", () => {
@@ -1704,6 +1787,74 @@ python3 demo.py
   assert.doesNotMatch(markdown, /<img/);
   assert.match(markdown, /&lt;img/);
   assert.doesNotMatch(markdown, /\[click\]\(https:\/\/evil\.example\)/);
+});
+
+test("cmd fenced blocks count as runnable and stay redacted", () => {
+  const readme = `# CMD Fixture
+
+CMD Fixture gives a careful visitor a clear, honest path to a first useful result without requiring hidden setup steps.
+
+## Quickstart
+
+\`\`\`cmd
+curl -H "Authorization: Bearer cmd-fixture-secret" https://example.invalid
+\`\`\`
+`;
+  const report = auditRepository({
+    files: ["README.md"],
+    contents: { "README.md": readme },
+  });
+  const quickstart = report.signals.find(
+    (signal) => signal.id === "quickstart",
+  );
+  const runnable = report.signals.find(
+    (signal) => signal.id === "runnable_command",
+  );
+
+  assert.equal(quickstart.status, "pass");
+  assert.equal(runnable.status, "pass");
+  for (const signal of [quickstart, runnable]) {
+    assert.doesNotMatch(signal.evidence, /cmd-fixture-secret/);
+    assert.match(signal.evidence, /\[REDACTED\]/);
+  }
+});
+
+test("rendered README text removes link destinations before scoring", () => {
+  const body =
+    "This project explains the visitor outcome in plain language " +
+    "and keeps its setup honest and short.";
+  const destination = "https://example.invalid/" + "x".repeat(400);
+  const fixtures = [
+    {
+      file: "README.md",
+      format: "md",
+      content: `# Link Fixture\n\n${body}\n\n[guide](${destination})\n`,
+    },
+    {
+      file: "README.rst",
+      format: "rst",
+      content:
+        `Link Fixture\n============\n\n${body}\n\n` +
+        `Clear guidance: \`guide <${destination}>\`_.\n`,
+    },
+  ];
+
+  for (const { file, format, content } of fixtures) {
+    const rendered = renderedReadmeText(content, format);
+    assert.ok(content.length > 300, file);
+    assert.ok(rendered.length < 300, file);
+    assert.ok(!rendered.includes("x".repeat(400)), file);
+
+    const report = auditRepository({
+      files: [file],
+      contents: { [file]: content },
+    });
+    const overview = report.signals.find(
+      (signal) => signal.id === "readme_overview",
+    );
+    assert.equal(overview.status, "warn", file);
+    assert.equal(overview.points, 5, file);
+  }
 });
 
 test("terminal control characters are removed from evidence and Markdown", () => {
@@ -2045,11 +2196,18 @@ test("source file names starting with Security do not satisfy support evidence",
 
 test("support headings use word boundaries", () => {
   for (const [title, expected] of [
+    ["Support", "pass"],
+    ["Security", "pass"],
+    ["Help", "pass"],
+    ["FAQ", "pass"],
+    ["FAQs", "pass"],
+    ["Getting Help", "pass"],
+    ["Support and security", "fail"],
     ["Supported Python versions", "fail"],
     ["Helpers", "fail"],
-    ["Support", "pass"],
-    ["FAQs", "pass"],
-    ["Security", "pass"],
+    ["Need help", "fail"],
+    ["Security policy", "fail"],
+    ["FAQ archive", "fail"],
   ]) {
     const report = auditRepository({
       files: ["README.md"],
@@ -2539,6 +2697,103 @@ test("public repository loading warns when extra test files are skipped", async 
   ]);
 });
 
+test("public repository reads stop at the byte limit and preserve UTF-8", async () => {
+  const readmeEntry = { path: "README.md", type: "blob", mode: "100644" };
+  const loadWith = async (tree, responses) => {
+    const fetchImpl = async (url) => {
+      const href = String(url);
+      if (href === "https://api.github.com/repos/owner/demo") {
+        return jsonResponse({
+          default_branch: "main",
+          private: false,
+          stargazers_count: 0,
+        });
+      }
+      if (href.includes("/git/trees/main?recursive=1")) {
+        return jsonResponse({ sha: "tree-sha", truncated: false, tree });
+      }
+      for (const [suffix, response] of responses) {
+        if (href.endsWith(`/${suffix}`)) {
+          return response;
+        }
+      }
+      throw new Error(`Unexpected URL: ${href}`);
+    };
+    return loadPublicRepository({
+      owner: "owner",
+      repo: "demo",
+      fetchImpl,
+      onStage: () => {},
+    });
+  };
+
+  const exact = await loadWith([readmeEntry], [
+    ["README.md", new Response("a".repeat(MAX_TEXT_BYTES))],
+  ]);
+  assert.equal(exact.contents["README.md"].length, MAX_TEXT_BYTES);
+  assert.deepEqual(exact.truncatedFiles, []);
+  assert.deepEqual(exact.warnings, []);
+
+  let cancelled = false;
+  const stream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(
+        new TextEncoder().encode("a".repeat(MAX_TEXT_BYTES + 100)),
+      );
+    },
+    pull(controller) {
+      controller.enqueue(new TextEncoder().encode("tail"));
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const oversized = await loadWith([readmeEntry], [
+    ["README.md", new Response(stream)],
+  ]);
+  assert.ok(cancelled);
+  assert.equal(oversized.contents["README.md"].length, MAX_TEXT_BYTES);
+  assert.deepEqual(oversized.truncatedFiles, ["README.md"]);
+  assert.deepEqual(oversized.warnings, [
+    `1 file was truncated at ${MAX_TEXT_BYTES} bytes; content beyond that limit was ignored (first: README.md).`,
+  ]);
+
+  const multibyteSource =
+    "a" + "é".repeat(MAX_TEXT_BYTES / 2) + "tail";
+  const multibyte = await loadWith([readmeEntry], [
+    [
+      "README.md",
+      new Response(Buffer.from(multibyteSource, "utf8")),
+    ],
+  ]);
+  assert.ok(multibyte.truncatedFiles.includes("README.md"));
+  assert.ok(!multibyte.contents["README.md"].includes("\uFFfd"));
+  assert.ok(multibyte.contents["README.md"].startsWith("aé"));
+  assert.ok(multibyte.contents["README.md"].endsWith("é"));
+  assert.equal(multibyte.contents["README.md"].length, MAX_TEXT_BYTES / 2);
+
+  const aggregate = await loadWith(
+    [
+      readmeEntry,
+      { path: "LICENSE", type: "blob", mode: "100644" },
+    ],
+    [
+      ["README.md", new Response("a".repeat(MAX_TEXT_BYTES + 5))],
+      ["LICENSE", new Response("b".repeat(MAX_TEXT_BYTES + 5))],
+    ],
+  );
+  assert.equal(aggregate.truncatedFiles.length, 2);
+  assert.ok(aggregate.truncatedFiles.includes("README.md"));
+  assert.ok(aggregate.truncatedFiles.includes("LICENSE"));
+  assert.equal(aggregate.warnings.length, 1);
+  assert.match(
+    aggregate.warnings[0],
+    new RegExp(
+      `^2 files were truncated at ${MAX_TEXT_BYTES} bytes; content beyond that limit was ignored \\(first: ${aggregate.truncatedFiles[0]}\\)\\.$`,
+    ),
+  );
+});
+
 test("the public site exposes canonical, social, and crawler metadata", () => {
   const site = path.join(ROOT, "site");
   const html = readFileSync(path.join(site, "index.html"), "utf8");
@@ -2575,7 +2830,7 @@ test("the public site exposes canonical, social, and crawler metadata", () => {
   assert.equal(application["@type"], "SoftwareApplication");
   assert.equal(application.url, canonical);
   assert.equal(application.image, socialImage);
-  assert.equal(application.softwareVersion, "0.4.35");
+  assert.equal(application.softwareVersion, "0.4.36");
   assert.match(robots, /^User-agent: \*$/m);
   assert.match(robots, /^Allow: \/$/m);
   assert.ok(robots.includes(`Sitemap: ${canonical}sitemap.xml`));

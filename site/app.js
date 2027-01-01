@@ -313,6 +313,7 @@ async function analyze(rawTarget, { updateUrl = true } = {}) {
       files: analysis.files,
       contents: analysis.contents,
       target: target.fullName,
+      truncatedFiles: analysis.truncatedFiles,
     });
     renderResults(report, analysis, target);
     document.title = `${report.score}/100 - ${target.fullName} - ShipSkeptic`;
