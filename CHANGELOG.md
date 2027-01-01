@@ -2,6 +2,24 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.4.20 - 2027-01-01
+
+- Removed overlapping secret-name prefixes so long non-secret options scan
+  linearly, and redacted complete sensitive header values inside enclosing
+  quoted operands without repeating redaction on later passes.
+- Failed closed for shell negation and `cmd`, `powershell`, and `pwsh`
+  wrappers; added CMD caret escapes, inline shell comment boundaries, versioned
+  Python executables, HTTPie/MongoDB/Kubernetes credential options, and
+  password-stdin propagation for Docker/Podman secret creation, GitHub CLI
+  token login, and OpenSSL stdin password sources.
+- Required executable test markers for Java, Kotlin, C#, and Swift, limited
+  `CONTRIBUTING` recognition to documentation extensions, accepted redacted
+  inline commands within their own Quickstart section, and used a bounded
+  prefix when checking oversized test candidates.
+- Expanded verification to 185 Python tests and 91 dependency-free Node tests.
+- Prepared with Codex/OpenAI assistance, with changes reviewed and verified
+  before release.
+
 ## 0.4.19 - 2027-01-01
 
 - Expanded credential redaction for password-like environment names and
