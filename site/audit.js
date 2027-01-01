@@ -1,4 +1,4 @@
-export const VERSION = "0.4.31";
+export const VERSION = "0.4.32";
 export const MAX_TEXT_BYTES = 262_144;
 
 const README_NAMES = new Set([
@@ -48,6 +48,8 @@ const BLOCK_SCALAR =
   /^[|>](?:[+-]?[1-9]?|[1-9]?[+-]?)[^\S\r\n]*(?:#.*)?$/;
 const TEST_CONTENT =
   /(?:^|[\s;])(?:import|from)[ \t]+(?:pytest|unittest)\b|(?:^|\s)(?:async[ \t]+)?def[ \t]+test[_A-Za-z0-9]*[ \t]*\(|(?:^|\s)class[ \t]+(?:Test|\w*Tests?)\b|@(?:Test|ParameterizedTest)\b|#\[test\]|\b(?:describe|it|test)[ \t]*\(|\b(?:assert[A-Za-z_]*|expect)[ \t]*\(|\bassert\b/i;
+const PYTHON_TEST_CONTENT =
+  /(?:^|\s)(?:async[ \t]+)?def[ \t]+test[_A-Za-z0-9]*[ \t]*\(|(?:^|\s)class[ \t]+(?:Test[A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*Tests?)[ \t]*(?:\(|:)|(?:^|\s)class[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]*\([ \t]*unittest[ \t]*\.[ \t]*(?:TestCase|IsolatedAsyncioTestCase)(?![A-Za-z0-9_])/i;
 const CONTROL_CHARACTERS =
   /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 const SECRET_NAMES =
@@ -4059,7 +4061,13 @@ function isTestFile(path, content = undefined) {
     return false;
   }
   if (content !== undefined) {
-    return Boolean(String(content).trim() && TEST_CONTENT.test(String(content)));
+    const text = String(content);
+    if (!text.trim()) {
+      return false;
+    }
+    return name.endsWith(".py")
+      ? PYTHON_TEST_CONTENT.test(text)
+      : TEST_CONTENT.test(text);
   }
   if (
     name.startsWith("test_") ||

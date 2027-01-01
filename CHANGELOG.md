@@ -2,6 +2,22 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.4.32 - 2027-01-01
+
+- Hardened credential redaction for OpenSSL `-K` keys and `-k` stdin
+  sources, HTTPie stdin auth values, console-prompt assignments, and
+  `local` shell declarations.
+- Preserved credential taint across separate fenced shell blocks in a
+  Quickstart while making shell-variable reference scans and C++ raw-string
+  lookups bounded on hostile input.
+- Tightened Python test recognition in both scanners, rejected malformed
+  visual URLs and `.lock` Git refs, and ignored prerequisite prose around
+  inline Markdown and reStructuredText commands.
+- Expanded verification to 228 Python tests (one host-specific skip) and 98
+  dependency-free Node tests; the self-audit remains 100/100.
+- Prepared with Codex/OpenAI assistance, with changes reviewed and verified
+  before release.
+
 ## 0.4.31 - 2027-01-01
 
 - Recognized common release-history documents such as `CHANGES.md`,

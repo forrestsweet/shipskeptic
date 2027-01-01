@@ -2264,6 +2264,23 @@ class ScanTests(unittest.TestCase):
         self.assertFalse(
             preflight.has_non_badge_visual("![Output](<" * 20_000, files)
         )
+        for malformed_url in (
+            "https://",
+            "https:///path",
+            "https://?x",
+            "https://.",
+        ):
+            with self.subTest(malformed_url=malformed_url):
+                self.assertFalse(
+                    preflight.has_non_badge_visual(
+                        f"![Output]({malformed_url})", files
+                    )
+                )
+        self.assertFalse(
+            preflight.has_non_badge_visual(
+                "![Output](<https://exa mple.com/output.png>)", files
+            )
+        )
 
     def test_ci_badge_hosts_do_not_count_as_markdown_or_html_visuals(self) -> None:
         badge_urls = (
@@ -2494,6 +2511,31 @@ class ScanTests(unittest.TestCase):
         expected = ["nested/v2", "regular", "v1.2.3"]
         self.assertEqual(anchored, expected)
         self.assertEqual(fallback, [])
+
+    @requires_anchored_reads
+    def test_git_tags_reject_lock_paths_from_packed_and_loose_refs(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write(
+                root,
+                ".git/packed-refs",
+                ("a" * 40)
+                + " refs/tags/v1.2.3\n"
+                + ("b" * 40)
+                + " refs/tags/v1.0.lock\n"
+                + ("c" * 40)
+                + " refs/tags/nested/v2.lock\n"
+                + ("d" * 40)
+                + " refs/tags/release.locked\n",
+            )
+            write(root, ".git/refs/tags/v1.0.lock", ("e" * 40) + "\n")
+            write(root, ".git/refs/tags/nested/v2.lock", ("f" * 40) + "\n")
+            write(root, ".git/refs/tags/clean.tag", ("g" * 40) + "\n")
+
+            self.assertEqual(
+                preflight.git_tags(root),
+                ["clean.tag", "release.locked", "v1.2.3"],
+            )
 
     @unittest.skipIf(
         os.name == "nt",
@@ -4317,6 +4359,28 @@ Requires ``python 3.9`` or later.
             ),
             "curl -u alice:inline-password https://example.invalid",
         )
+        self.assertIsNone(
+            preflight._inline_command_candidate(
+                "docker compose",
+                prose_prefix="Requires ",
+                prose_suffix=" version 2 or later.",
+            )
+        )
+        self.assertIsNone(
+            preflight._inline_command_candidate(
+                "docker compose",
+                prose_prefix="Use ",
+                prose_suffix=" version 2 or later.",
+            )
+        )
+        self.assertEqual(
+            preflight._inline_command_candidate(
+                "docker compose up",
+                prose_prefix="Run ",
+                prose_suffix=".",
+            ),
+            "docker compose up",
+        )
 
     @requires_anchored_reads
     def test_inline_quickstart_rejects_version_prose_and_accepts_commands(
@@ -4341,6 +4405,48 @@ Requires ``python 3.9`` or later.
         self.assertEqual(by_id["runnable_command"]["status"], "fail")
         self.assertEqual(by_id["runnable_command"]["points"], 0)
 
+    @requires_anchored_reads
+    def test_inline_prerequisite_prose_is_not_a_runnable_command(
+        self,
+    ) -> None:
+        overview = (
+            "Inline Prerequisite Fixture explains a complete visitor "
+            "experience without treating dependency requirements as commands."
+        )
+        fixtures = (
+            (
+                "README.md",
+                "# Inline Prerequisite Fixture\n\n"
+                f"{overview}\n\n"
+                "## Quickstart\n\n"
+                "Requires `docker compose` version 2 or later.\n",
+            ),
+            (
+                "README.rst",
+                "Inline Prerequisite Fixture\n"
+                "===========================\n\n"
+                f"{overview}\n\n"
+                "Quickstart\n"
+                "----------\n\n"
+                "Requires ``docker compose`` version 2 or later.\n",
+            ),
+        )
+        for filename, readme in fixtures:
+            with self.subTest(filename=filename), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                write(root, filename, readme)
+                report = preflight.scan(root)
+
+            by_id = {
+                signal["id"]: signal for signal in report["signals"]
+            }
+            self.assertEqual(by_id["quickstart"]["status"], "warn")
+            self.assertEqual(by_id["quickstart"]["points"], 4)
+            self.assertEqual(
+                by_id["runnable_command"]["status"], "fail"
+            )
+            self.assertEqual(by_id["runnable_command"]["points"], 0)
+
     def test_test_file_markers_ignore_python_comments_and_strings(self) -> None:
         content = (
             "# def test_comment_only(): pass\n"
@@ -4355,7 +4461,7 @@ Requires ``python 3.9`` or later.
         self.assertFalse(
             preflight.is_test_file(
                 "tests/helper.py",
-                "def validate(x):\n    assert x\n",
+                "def validate(x):\n    assert (x)\n",
             )
         )
         self.assertTrue(
@@ -4428,6 +4534,24 @@ Requires ``python 3.9`` or later.
                         f"tests/helper.{extension}", visible_test
                     )
                 )
+
+    def test_cpp_raw_string_lookup_is_bounded_and_valid_literals_are_hidden(
+        self,
+    ) -> None:
+        hostile = 'const char *x = ' + ('R""' * 40_000) + ";\n"
+        started = time.perf_counter()
+        visible = preflight._source_without_comments_and_strings(
+            "lib.cpp", hostile
+        )
+        elapsed = time.perf_counter() - started
+
+        self.assertLess(elapsed, 3.0)
+        self.assertEqual(len(visible), len(hostile))
+        raw = 'const char *x = R"tag(test_real())tag";\n'
+        self.assertNotIn(
+            "test_real",
+            preflight._source_without_comments_and_strings("lib.cpp", raw),
+        )
 
     def test_rust_lifetime_scanning_does_not_slice_remaining_source(self) -> None:
         class RejectLargeSlice(str):
@@ -4818,6 +4942,18 @@ Requires ``python 3.9`` or later.
                 "https://example.invalid",
             ),
             (
+                "$ local LOGIN=alice:fixture-local-secret; "
+                'curl -u "$LOGIN" https://example.invalid',
+                "$ local LOGIN=[REDACTED]; curl -u [REDACTED] "
+                "https://example.invalid",
+            ),
+            (
+                "$ LOGIN=alice:fixture-console-secret; "
+                'curl -u "$LOGIN" https://example.invalid',
+                "$ LOGIN=[REDACTED]; curl -u [REDACTED] "
+                "https://example.invalid",
+            ),
+            (
                 'LOGIN=alice:fixture-mixed-secret; echo "$LOGIN"; '
                 'curl -u "$LOGIN" https://example.invalid',
                 'LOGIN=[REDACTED]; echo "$LOGIN"; curl -u [REDACTED] '
@@ -4975,6 +5111,12 @@ Requires ``python 3.9`` or later.
                 "openssl enc -aes-256-cbc -'k' [REDACTED]",
                 ("ReviewCanary42",),
             ),
+            (
+                "openssl enc -aes-128-cbc -K "
+                "00112233445566778899aabbccddeeff -in data",
+                "openssl enc -aes-128-cbc -K [REDACTED] -in data",
+                ("00112233445566778899aabbccddeeff",),
+            ),
         )
         for command, expected, secrets in cases:
             with self.subTest(command=command):
@@ -4987,6 +5129,24 @@ Requires ``python 3.9`` or later.
         self,
     ) -> None:
         cases = (
+            (
+                "printf '%s' 'ReviewCanary42' | "
+                'openssl enc -aes-256-cbc -k "$(cat)"',
+                "[REDACTED] | [REDACTED]",
+                "ReviewCanary42",
+            ),
+            (
+                "printf '%s' 'ReviewCanary42' | "
+                'http -a "$(cat)" https://example.invalid',
+                "[REDACTED] | [REDACTED]",
+                "ReviewCanary42",
+            ),
+            (
+                "printf '%s' 'ReviewCanary42' | "
+                'http --auth="$(cat)" https://example.invalid',
+                "[REDACTED] | [REDACTED]",
+                "ReviewCanary42",
+            ),
             (
                 "printf '%s' 'ReviewCanary42' | "
                 "gh secret set KEY -efoo",
@@ -5127,6 +5287,22 @@ Requires ``python 3.9`` or later.
         self.assertIn("[REDACTED]", evidence)
         self.assertLess(elapsed, 3.0)
 
+    def test_repeated_unclosed_shell_variable_references_are_bounded(
+        self,
+    ) -> None:
+        command = (
+            "X='"
+            + ("${X" * 30_000)
+            + "'; curl -u \"$X\" https://example.invalid"
+        )
+        started = time.perf_counter()
+        evidence = preflight._redact_command_credentials(command)
+        elapsed = time.perf_counter() - started
+
+        self.assertLess(elapsed, 3.0)
+        self.assertIn("curl -u [REDACTED]", evidence)
+        self.assertIn("X=[REDACTED]", evidence)
+
     @requires_anchored_reads
     def test_multiline_quickstart_taint_redacts_both_evidence_fields(
         self,
@@ -5142,6 +5318,36 @@ Requires ``python 3.9`` or later.
                 "## Quickstart\n\n"
                 "```bash\n"
                 "LOGIN=alice:ReviewCanary42; python3 prepare.py\n"
+                'curl -u "$LOGIN" https://example.invalid\n'
+                "```\n",
+            )
+            report = preflight.scan(root)
+
+        by_id = {signal["id"]: signal for signal in report["signals"]}
+        for signal_id in ("quickstart", "runnable_command"):
+            evidence = by_id[signal_id]["evidence"]
+            with self.subTest(signal_id=signal_id):
+                self.assertIn("[REDACTED]", evidence)
+                self.assertIn("python3 prepare.py", evidence)
+                self.assertNotIn("ReviewCanary42", evidence)
+
+    @requires_anchored_reads
+    def test_cross_block_quickstart_taint_redacts_both_evidence_fields(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write(
+                root,
+                "README.md",
+                "# Cross Block Fixture\n\n"
+                "Cross Block Fixture explains a continued shell sequence "
+                "for a reviewer checking credential handling.\n\n"
+                "## Quickstart\n\n"
+                "```bash\n"
+                "LOGIN=alice:ReviewCanary42; python3 prepare.py\n"
+                "```\n\n"
+                "```bash\n"
                 'curl -u "$LOGIN" https://example.invalid\n'
                 "```\n",
             )
