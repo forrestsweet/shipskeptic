@@ -2,6 +2,15 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.4.22 - 2027-01-01
+
+- Split inline Quickstart coverage so parser assertions continue running on
+  Windows while the scan integration test uses the repository's existing
+  platform guard for POSIX root-anchored reads.
+- Expanded verification to 197 Python tests and 91 dependency-free Node tests.
+- Prepared with Codex/OpenAI assistance, with changes reviewed and verified
+  before release.
+
 ## 0.4.21 - 2027-01-01
 
 - Failed closed when a discovered repository file disappears, changes type,
