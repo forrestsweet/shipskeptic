@@ -2,6 +2,22 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.4.33 - 2027-01-02
+
+- Redacted quoted and unquoted sensitive HTTP header values while preserving
+  surrounding quotes, and recognized Redis `-x AUTH` credentials supplied on
+  standard input as connected pipeline secrets.
+- Propagated shell assignments through `command`, `sudo`, `env`, `time`,
+  `timeout`, `nohup`, `exec`, and `xargs` wrappers, including nested parameter
+  references such as `${OTHER:-$LOGIN}` and `${OTHER:-${LOGIN}}`.
+- Shared bounded inline command context across Quickstart and runnable-command
+  checks, kept full root README credential context across sections, and ignored
+  `.tox` and `.nox` directories during discovery.
+- Expanded verification to 233 Python tests (one host-specific skip) and 98
+  dependency-free Node tests; the self-audit remains 100/100.
+- Prepared with Codex/OpenAI assistance, with changes reviewed and verified
+  before release.
+
 ## 0.4.32 - 2027-01-01
 
 - Hardened credential redaction for OpenSSL `-K` keys and `-k` stdin
