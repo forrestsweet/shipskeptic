@@ -65,11 +65,11 @@ python3 -m unittest discover -s tests -v
 node --test tests/site.test.mjs
 ```
 
-The 223-test Python suite covers the local scanner, CLI, GitHub Action,
+The 228-test Python suite covers the local scanner, CLI, GitHub Action,
 redaction, and fixtures. CI runs it on Ubuntu Python 3.9-3.13 and runs the
 platform-independent subset plus native fail-closed checks on Windows Python
 3.13; tests that require POSIX root-anchored reads are skipped there. The
-97-test Node suite covers the browser audit engine, latest-request
+98-test Node suite covers the browser audit engine, latest-request
 coordination, and GitHub API client with mocked responses; it needs Node.js 20
 or newer and no packages.
 
