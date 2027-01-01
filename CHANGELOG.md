@@ -2,6 +2,16 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.4.39 - 2027-01-02
+
+- Separated the cross-platform inline-literal rendering assertion from the
+  POSIX-only anchored-read scan integration test so Windows Python 3.13 keeps
+  parser coverage without invoking an unavailable root-anchored file read.
+- Expanded verification to 287 Python tests and retained the 132 dependency-free
+  Node tests; the self-audit remains 100/100.
+- Prepared with Codex/OpenAI assistance, with changes reviewed and verified
+  before release.
+
 ## 0.4.38 - 2027-01-02
 
 - Hardened shell credential redaction across quote-aware redirections,
