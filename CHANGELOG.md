@@ -2,6 +2,23 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.4.29 - 2027-01-01
+
+- Redacted additional command-specific credentials, including `ssh-keygen -P`,
+  curl certificate options, Redis `AUTH` operands, `zip`/`unzip -P`,
+  `htpasswd -b`, and `vault login`.
+- Recognized stdin aliases and command substitutions in curl config, header,
+  and credential options, plus `kubectl --from-file` and Docker/Podman secret
+  inputs.
+- Propagated shell-variable taint through `readonly`, `declare`, `typeset`,
+  `env`, and OpenSSL `env:NAME` password sources while keeping hostile-input
+  scans bounded.
+- Retained complete Quickstart block context when redacting evidence and
+  recognized `rspec`, `phpunit`, `tox`, and `nox` as verification runners.
+- Expanded verification to 221 Python tests and 95 dependency-free Node tests.
+- Prepared with Codex/OpenAI assistance, with changes reviewed and verified
+  before release.
+
 ## 0.4.28 - 2027-01-01
 
 - Parsed CommonMark four-space indented code blocks in Markdown READMEs,
