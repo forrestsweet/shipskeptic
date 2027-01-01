@@ -915,7 +915,7 @@ test("Markdown fences match markers and lengths and preserve info languages", ()
     "# hidden code\n" +
     "```\n";
 
-  assert.equal(VERSION, "0.4.24");
+  assert.equal(VERSION, "0.4.25");
   assert.deepEqual(markdownHeadings(markdown), ["Top", "Bottom"]);
   assert.deepEqual(fencedBlocks(markdown), [
     ["bash", "# hidden\n~~~\n# still hidden"],
@@ -2200,7 +2200,7 @@ test("the public site exposes canonical, social, and crawler metadata", () => {
   assert.equal(application["@type"], "SoftwareApplication");
   assert.equal(application.url, canonical);
   assert.equal(application.image, socialImage);
-  assert.equal(application.softwareVersion, "0.4.24");
+  assert.equal(application.softwareVersion, "0.4.25");
   assert.match(robots, /^User-agent: \*$/m);
   assert.match(robots, /^Allow: \/$/m);
   assert.ok(robots.includes(`Sitemap: ${canonical}sitemap.xml`));

@@ -2,6 +2,16 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.4.25 - 2027-01-01
+
+- Avoided a redundant command-segmentation pass when substitution redaction
+  leaves the command text unchanged.
+- Replaced the brittle four-second wall-clock assertion for large shell
+  variable workloads with deterministic binary-search lookup bounds and a
+  broader elapsed-time safety cap, restoring CI on slower runners.
+- Prepared with Codex/OpenAI assistance, with changes reviewed and verified
+  before release.
+
 ## 0.4.24 - 2027-01-01
 
 - Redacted literal OpenSSL `-k` passwords, Azure and Twine connection strings,

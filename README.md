@@ -93,7 +93,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: shipskeptic
-        uses: forrestsweet/shipskeptic@v0.4.24
+        uses: forrestsweet/shipskeptic@v0.4.25
         with:
           path: "."
           min-score: 90
