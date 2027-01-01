@@ -1,4 +1,4 @@
-export const VERSION = "0.4.30";
+export const VERSION = "0.4.31";
 export const MAX_TEXT_BYTES = 262_144;
 
 const README_NAMES = new Set([
@@ -4098,15 +4098,42 @@ function isTestFile(path, content = undefined) {
 }
 
 function isReleaseEvidenceFile(path) {
-  const name = lname(path);
+  const clean = cleanPath(path).toLowerCase();
+  const parts = clean.split("/");
   if (
-    !name.startsWith("changelog") &&
-    !name.startsWith("releases")
+    parts.length > 1 &&
+    !(parts.length === 2 && (parts[0] === "doc" || parts[0] === "docs"))
   ) {
     return false;
   }
+  const name = parts[parts.length - 1];
   const extensionPivot = name.lastIndexOf(".");
   const extension = extensionPivot >= 0 ? name.slice(extensionPivot) : "";
+  const stem = extensionPivot >= 0 ? name.slice(0, extensionPivot) : name;
+  const normalizedStem = stem.replace(/[-_. ]+/g, "-");
+  const names = new Set([
+    "changelog",
+    "change-log",
+    "changes",
+    "history",
+    "news",
+    "release",
+    "releases",
+  ]);
+  const prefixes = [
+    "changelog-",
+    "change-log-",
+    "changes-",
+    "history-",
+    "news-",
+    "release-",
+  ];
+  if (
+    !names.has(normalizedStem) &&
+    !prefixes.some((prefix) => normalizedStem.startsWith(prefix))
+  ) {
+    return false;
+  }
   return new Set([
     "",
     ".adoc",

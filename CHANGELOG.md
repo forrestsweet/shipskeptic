@@ -2,6 +2,20 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.4.31 - 2027-01-01
+
+- Recognized common release-history documents such as `CHANGES.md`,
+  `HISTORY.md`, `NEWS.rst`, and `RELEASE_NOTES.md` when they live at the
+  repository root or under `doc/` or `docs/`.
+- Aligned the browser preview with the Python scanner so documentation from
+  nested dependencies or source directories cannot satisfy release evidence.
+- Re-scanning `psf/requests` at commit `c184a0aa` increased its score from
+  92/100 (11 pass, 1 warn, 1 fail) to 97/100 (12 pass, 1 warn, 0 fail), with
+  root `HISTORY.md` as the release evidence.
+- Expanded verification to 223 Python tests and 98 dependency-free Node tests.
+- Prepared with Codex/OpenAI assistance, with changes reviewed and verified
+  before release.
+
 ## 0.4.30 - 2027-01-01
 
 - Recognized explicit support links in `pyproject.toml` URL tables,

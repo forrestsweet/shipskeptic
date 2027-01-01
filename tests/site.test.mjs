@@ -113,6 +113,42 @@ test("the complete ShipSkeptic repository scores 100 in the browser rubric", () 
   assert.equal(report.signals.length, 13);
 });
 
+test("release evidence accepts common history names and rejects nested copies", () => {
+  for (const evidence of [
+    "CHANGELOG.md",
+    "CHANGES.md",
+    "HISTORY.md",
+    "NEWS.rst",
+    "RELEASE_NOTES.md",
+    "docs/release-notes.txt",
+  ]) {
+    const report = auditRepository({
+      files: [evidence],
+      contents: { [evidence]: "# Release history\n" },
+    });
+    const release = report.signals.find((signal) => signal.id === "release");
+
+    assert.equal(release.status, "pass", evidence);
+    assert.equal(release.points, 5, evidence);
+    assert.equal(release.evidence, evidence, evidence);
+  }
+
+  for (const ignored of [
+    "src/history.md",
+    "third_party/vendor/NEWS.md",
+    "assets/releases.json",
+  ]) {
+    const report = auditRepository({
+      files: [ignored],
+      contents: { [ignored]: "{}\n" },
+    });
+    const release = report.signals.find((signal) => signal.id === "release");
+
+    assert.equal(release.status, "fail", ignored);
+    assert.equal(release.points, 0, ignored);
+  }
+});
+
 test("the incomplete fixture scores the expected 32 points", () => {
   const fixture = path.join(ROOT, "examples", "sample-incomplete-repo");
   const { files, contents } = loadDirectory(fixture);
@@ -917,7 +953,7 @@ test("Markdown fences match markers and lengths and preserve info languages", ()
     "# hidden code\n" +
     "```\n";
 
-  assert.equal(VERSION, "0.4.30");
+  assert.equal(VERSION, "0.4.31");
   assert.deepEqual(markdownHeadings(markdown), ["Top", "Bottom"]);
   assert.deepEqual(fencedBlocks(markdown), [
     ["bash", "# hidden\n~~~\n# still hidden"],
@@ -2391,7 +2427,7 @@ test("the public site exposes canonical, social, and crawler metadata", () => {
   assert.equal(application["@type"], "SoftwareApplication");
   assert.equal(application.url, canonical);
   assert.equal(application.image, socialImage);
-  assert.equal(application.softwareVersion, "0.4.30");
+  assert.equal(application.softwareVersion, "0.4.31");
   assert.match(robots, /^User-agent: \*$/m);
   assert.match(robots, /^Allow: \/$/m);
   assert.ok(robots.includes(`Sitemap: ${canonical}sitemap.xml`));

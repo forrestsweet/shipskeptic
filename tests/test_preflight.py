@@ -3479,6 +3479,8 @@ Requires ``python 3.9`` or later.
         for relative in (
             ".github/workflows/changelog.yml",
             "src/changelog_parser.py",
+            "src/history.md",
+            "third_party/vendor/NEWS.md",
             "assets/releases.json",
             "third_party/somelib/CHANGELOG.md",
         ):
@@ -3487,7 +3489,13 @@ Requires ``python 3.9`` or later.
 
         for relative in (
             "CHANGELOG.md",
+            "CHANGES.md",
+            "HISTORY.md",
+            "NEWS.rst",
+            "RELEASE_NOTES.md",
+            "release-notes.txt",
             "docs/Releases.rst",
+            "docs/HISTORY.md",
             "RELEASES",
         ):
             with self.subTest(relative=relative):

@@ -30,7 +30,7 @@ from typing import Callable, Iterable, Optional, Union
 from urllib.parse import unquote, urlsplit
 
 
-VERSION = "0.4.30"
+VERSION = "0.4.31"
 MAX_TEXT_BYTES = 512_000
 MAX_SHELL_DEPTH = 32
 SKIP_DIRS = {
@@ -4332,9 +4332,27 @@ def is_release_evidence_file(path: str) -> bool:
     ):
         return False
     name = lname(path)
-    if not name.startswith(("changelog", "releases")):
+    stem, extension = posixpath.splitext(name)
+    normalized_stem = re.sub(r"[-_. ]+", "-", stem)
+    if not normalized_stem.startswith(
+        (
+            "changelog-",
+            "change-log-",
+            "changes-",
+            "history-",
+            "news-",
+            "release-",
+        )
+    ) and normalized_stem not in {
+        "changelog",
+        "change-log",
+        "changes",
+        "history",
+        "news",
+        "release",
+        "releases",
+    }:
         return False
-    _, extension = posixpath.splitext(name)
     return extension in {
         "",
         ".adoc",
