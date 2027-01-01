@@ -443,7 +443,8 @@ test("command selection preserves continued credential redaction", () => {
   );
 
   assert.doesNotMatch(runnable.evidence, /prefix|secret/);
-  assert.match(runnable.evidence, /--min-score 90/);
+  assert.doesNotMatch(runnable.evidence, /--min-score 90/);
+  assert.equal(runnable.evidence, "README.md: copy-paste command present");
 });
 
 test("docker and podman login passwords are redacted", () => {
@@ -916,7 +917,7 @@ test("multiline password-stdin pipelines are selected and redacted", () => {
     (signal) => signal.id === "runnable_command",
   );
 
-  assert.equal(runnable.evidence, "README.md: [REDACTED] | [REDACTED]");
+  assert.equal(runnable.evidence, "README.md: copy-paste command present");
   assert.doesNotMatch(runnable.evidence, /producer\.py|docker login/);
 });
 
@@ -1111,7 +1112,10 @@ test("Markdown Setext headings and Quickstart boundaries are respected", () => {
     (signal) => signal.id === "quickstart",
   );
   assert.equal(quickstart.status, "pass");
-  assert.match(quickstart.evidence, /python3 demo\.py --check/);
+  assert.equal(
+    quickstart.evidence,
+    "README.md: quickstart section: copy-paste command present",
+  );
 
   const boundary = auditRepository({
     files: ["README.md"],
@@ -1187,13 +1191,15 @@ test("Markdown fences match markers and lengths and preserve info languages", ()
     "# hidden code\n" +
     "```\n";
 
-  assert.equal(VERSION, "0.4.37");
+  assert.equal(VERSION, "0.4.38");
   assert.deepEqual(markdownHeadings(markdown), ["Top", "Bottom"]);
   assert.deepEqual(fencedBlocks(markdown), [
     ["bash", "# hidden\n~~~\n# still hidden"],
     ["js", "# hidden code"],
   ]);
-  assert.deepEqual(fencedBlocks("```bash\npython3 demo.py\n"), []);
+  assert.deepEqual(fencedBlocks("```bash\npython3 demo.py\n"), [
+    ["bash", "python3 demo.py"],
+  ]);
 });
 
 test("Markdown indented blocks preserve quickstart boundaries", () => {
@@ -1314,7 +1320,10 @@ test("reStructuredText READMEs expose headings, quickstart, and real visuals", (
   assert.equal(signal("readme_structure").status, "pass");
   assert.equal(signal("quickstart").status, "pass");
   assert.equal(signal("runnable_command").status, "pass");
-  assert.match(signal("runnable_command").evidence, /python3 demo\.py/);
+  assert.equal(
+    signal("runnable_command").evidence,
+    "README.rest: copy-paste command present",
+  );
   assert.equal(signal("visible_proof").status, "pass");
 
   const hiddenImage = auditRepository({
@@ -1540,7 +1549,7 @@ test("Python test classes require a real test method", () => {
   );
   assert.equal(
     assess(
-      "class ExampleTests:\n" +
+      "class TestExampleTests:\n" +
         "    def test_real(self):\n" +
         "        pass\n",
     ).status,
@@ -1896,10 +1905,12 @@ python3 demo.py
   const markdown = toMarkdown(report);
 
   assert.doesNotMatch(quickstart.evidence, /ghp_/);
-  assert.match(quickstart.evidence, /\[REDACTED\]/);
+  assert.equal(
+    quickstart.evidence,
+    "README.md: quickstart section: copy-paste command present",
+  );
   assert.doesNotMatch(markdown, /ghp_/);
   assert.doesNotMatch(markdown, /<img/);
-  assert.match(markdown, /&lt;img/);
   assert.doesNotMatch(markdown, /\[click\]\(https:\/\/evil\.example\)/);
 });
 
@@ -1929,8 +1940,13 @@ curl -H "Authorization: Bearer cmd-fixture-secret" https://example.invalid
   assert.equal(runnable.status, "pass");
   for (const signal of [quickstart, runnable]) {
     assert.doesNotMatch(signal.evidence, /cmd-fixture-secret/);
-    assert.match(signal.evidence, /\[REDACTED\]/);
+    assert.doesNotMatch(signal.evidence, /Authorization/);
   }
+  assert.equal(
+    quickstart.evidence,
+    "README.md: quickstart section: copy-paste command present",
+  );
+  assert.equal(runnable.evidence, "README.md: copy-paste command present");
 });
 
 test("rendered README text removes link destinations before scoring", () => {
@@ -2970,7 +2986,7 @@ test("the public site exposes canonical, social, and crawler metadata", () => {
   assert.equal(application["@type"], "SoftwareApplication");
   assert.equal(application.url, canonical);
   assert.equal(application.image, socialImage);
-  assert.equal(application.softwareVersion, "0.4.37");
+  assert.equal(application.softwareVersion, "0.4.38");
   assert.match(robots, /^User-agent: \*$/m);
   assert.match(robots, /^Allow: \/$/m);
   assert.ok(robots.includes(`Sitemap: ${canonical}sitemap.xml`));
@@ -3073,5 +3089,454 @@ test("README security boundary matches the subprocess-free scanner", () => {
   assert.match(
     readme,
     /does not spawn subprocesses or invoke Git\. It reads\s+tag refs directly from `\.git\/packed-refs` and `\.git\/refs\/tags`/,
+  );
+});
+
+test("CommonJS and Node test commands distinguish test flags from target arguments", () => {
+  const verification = (file, content) =>
+    auditRepository({
+      files: [file],
+      contents: { [file]: content },
+    }).signals.find((signal) => signal.id === "verification");
+
+  assert.equal(
+    verification(
+      "tests/add.test.cjs",
+      "const test = require('node:test');\n" +
+        "test('fixture', () => {});\n",
+    ).status,
+    "pass",
+  );
+
+  for (const command of [
+    "node --test tests/add.test.cjs",
+    "node --test-only tests/add.test.cjs",
+  ]) {
+    const signal = verification("README.md", `Run \`${command}\`.\n`);
+    assert.equal(signal.status, "pass", command);
+    assert.equal(signal.evidence, "README.md: documented test command", command);
+  }
+
+  const rejected = verification(
+    "README.md",
+    "Run `node script.js -- --test`.\n",
+  );
+  assert.equal(rejected.status, "fail");
+});
+
+test("documented verification accepts argument-free test runners", () => {
+  for (const runner of ["rspec", "phpunit", "tox", "nox"]) {
+    const signal = auditRepository({
+      files: ["README.md"],
+      contents: { "README.md": `Run \`${runner}\`.\n` },
+    }).signals.find((candidate) => candidate.id === "verification");
+
+    assert.equal(signal.status, "pass", runner);
+    assert.equal(signal.evidence, "README.md: documented test command", runner);
+  }
+});
+
+test("PowerShell Pester markers require real calls", () => {
+  const verification = (source) =>
+    auditRepository({
+      files: ["tests/helper.ps1"],
+      contents: { "tests/helper.ps1": source },
+    }).signals.find((signal) => signal.id === "verification");
+
+  for (const source of [
+    'Describe "fixture" { It "works" { $true | Should -Be $true } }\n',
+    'Context "fixture" { It "works" { $true } }\n',
+  ]) {
+    assert.equal(verification(source).status, "pass", source);
+  }
+  for (const source of [
+    'function Describe { It "fixture" { $true } }\n',
+    'Write-Output \'Describe "fixture" { It "quoted" { } }\'\n',
+    '# Describe "fixture" { It "comment" { $true } }\n',
+  ]) {
+    assert.equal(verification(source).status, "fail", source);
+  }
+});
+
+test("Python test detection follows top-level markers, aliases, and inheritance", () => {
+  const verification = (source) =>
+    auditRepository({
+      files: ["tests/helper.py"],
+      contents: { "tests/helper.py": source },
+    }).signals.find((signal) => signal.id === "verification");
+  const cases = [
+    [
+      "class ExampleTests:\n" +
+        "    def test_real(self):\n" +
+        "        pass\n",
+      "fail",
+    ],
+    [
+      "class TestExample:\n" +
+        "    def test_real(self):\n" +
+        "        pass\n",
+      "pass",
+    ],
+    [
+      "from unittest import TestCase as Base\n" +
+        "class Example(Base):\n" +
+        "    def test_real(self):\n" +
+        "        pass\n",
+      "pass",
+    ],
+    [
+      "import unittest as u\n" +
+        "class Example(u.TestCase):\n" +
+        "    def test_real(self):\n" +
+        "        pass\n",
+      "pass",
+    ],
+    [
+      "import unittest\n" +
+        "class Base(unittest.TestCase):\n" +
+        "    def test_base(self):\n" +
+        "        pass\n" +
+        "class Child(Base):\n" +
+        "    def test_child(self):\n" +
+        "        pass\n",
+      "pass",
+    ],
+    ["async def test_module():\n    pass\n", "pass"],
+    ["def testbroken(:\n    pass\n", "fail"],
+  ];
+
+  for (const [source, expected] of cases) {
+    assert.equal(verification(source).status, expected, source);
+  }
+});
+
+test("JavaScript helpers, declarations, and object methods are not assertions", () => {
+  const verification = (source) =>
+    auditRepository({
+      files: ["tests/helper.js"],
+      contents: { "tests/helper.js": source },
+    }).signals.find((signal) => signal.id === "verification");
+
+  for (const source of [
+    "const helper = () => assert(value);\n",
+    "const assert = undefined;\n",
+    "export default function expect(value) { return value; }\n",
+    "const object = { assert(value) { return value; } };\n",
+  ]) {
+    assert.equal(verification(source).status, "fail", source);
+  }
+  for (const source of [
+    "assert(value === expected);\n",
+    "expect(value).toBe(expected);\n",
+    "const helper = { test(value) {} };\n",
+  ]) {
+    assert.equal(verification(source).status, "pass", source);
+  }
+});
+
+test("Rust inline test attributes ignore comments and literals", () => {
+  const verification = (source) =>
+    auditRepository({
+      files: ["src/lib.rs"],
+      contents: { "src/lib.rs": source },
+    }).signals.find((signal) => signal.id === "verification");
+
+  for (const source of [
+    "#[test]\nfn works() {}\n",
+  ]) {
+    assert.equal(verification(source).status, "pass", source);
+  }
+  for (const source of [
+    "// #[test]\nfn helper() {}\n",
+    "/* #[test] */\nfn helper() {}\n",
+    'const LABEL: &str = "#[test]";\n',
+    'const LABEL: &str = r#"#[test]"#;\n',
+    "fn helper(value: u8) { test(value); }\n",
+  ]) {
+    assert.equal(verification(source).status, "fail", source);
+  }
+});
+
+test("shell, Ruby, and PHP heredoc bodies are masked before test detection", () => {
+  const verification = (file, content) =>
+    auditRepository({
+      files: [file],
+      contents: { [file]: content },
+    }).signals.find((signal) => signal.id === "verification");
+  const hiddenCases = [
+    ["tests/helper.sh", "cat <<'EOF'\npytest -q\nEOF\n"],
+    ["tests/helper.sh", "cat <<-EOF\n\tpytest -q\n\tEOF\n"],
+    ["tests/helper.rb", "value = <<~EOF\nrspec\nEOF\n"],
+    ["tests/helper.php", "<?php\n$value = <<<'EOF';\npytest -q\nEOF;\n"],
+    ["tests/helper.sh", "cat <<EOF\npytest -q\n"],
+    ["tests/helper.rb", "value = <<EOF\nrspec\n"],
+    ["tests/helper.php", "<?php\n$value = <<<EOF\npytest -q\n"],
+  ];
+
+  for (const [file, content] of hiddenCases) {
+    assert.equal(verification(file, content).status, "fail", file);
+  }
+
+  const hiddenReadme = verification(
+    "README.md",
+    "## Verification\n\n```bash\ncat <<'EOF'\npytest -q\nEOF\n```\n",
+  );
+  assert.equal(hiddenReadme.status, "fail");
+
+  const visibleReadme = verification(
+    "README.md",
+    "## Verification\n\n```bash\ncat <<'EOF'\nquiet\nEOF\npytest -q\n```\n",
+  );
+  assert.equal(visibleReadme.status, "pass");
+  assert.equal(visibleReadme.evidence, "README.md: documented test command");
+});
+
+test("JavaScript regex context survives block boundaries and stays bounded", () => {
+  const verification = (source) =>
+    auditRepository({
+      files: ["tests/helper.js"],
+      contents: { "tests/helper.js": source },
+    }).signals.find((signal) => signal.id === "verification");
+
+  for (const source of [
+    "if (ready) {} /test(value)/.exec(input);",
+    "while (ready) {} /test(value)/.exec(input);",
+    "for (;;) {} /test(value)/.exec(input);",
+    "try {} finally {} /test(value)/.exec(input);",
+    "try {} catch {} /test(value)/.exec(input);",
+    "function run() {} /test(value)/.exec(input);",
+    "class Runner {} /test(value)/.exec(input);",
+    "async function run() {} /test(value)/.exec(input);",
+    "export function run() {} /test(value)/.exec(input);",
+  ]) {
+    assert.equal(verification(source).status, "fail", source);
+  }
+  assert.equal(verification("const ratio = {} / test(value);").status, "pass");
+  assert.equal(verification("const helper = { test(value) {} };").status, "pass");
+
+  const hostile = "value = / [\n".repeat(10_000);
+  const started = performance.now();
+  const signal = verification(hostile);
+  const elapsed = performance.now() - started;
+
+  assert.equal(signal.status, "fail");
+  assert.ok(elapsed < 3_000, `expected bounded regex scan, took ${elapsed}ms`);
+});
+
+test("Markdown rejects tab-indented ATX headings and retains inline literals", () => {
+  assert.deepEqual(markdownHeadings("\t## Support"), []);
+  assert.deepEqual(markdownHeadings("###\tSupport"), ["Support"]);
+  assert.equal(
+    renderedReadmeText("Use `sqlite-utils` now."),
+    "Use sqlite-utils now.",
+  );
+
+  const overview =
+    (
+      "This project helps maintainers inspect `sqlite-utils` safely and quickly " +
+      "while keeping setup simple. "
+    ).repeat(4);
+  const report = auditRepository({
+    files: ["README.md"],
+    contents: { "README.md": `# Fixture\n\n${overview}\n` },
+  });
+  assert.equal(
+    report.signals.find((signal) => signal.id === "readme_overview").status,
+    "pass",
+  );
+});
+
+test("unclosed Markdown fences are recorded and masked when rendered", () => {
+  const markdown = "```python\npytest -q\n";
+  assert.deepEqual(fencedBlocks(markdown), [["python", "pytest -q"]]);
+  assert.equal(renderedReadmeText(markdown, "markdown"), "");
+});
+
+test("HTML image attributes honor complete attribute-name boundaries", () => {
+  const overview =
+    "This project explains a concrete result for a first-time visitor. ".repeat(
+      6,
+    );
+  const assess = (files, contents) =>
+    auditRepository({ files, contents }).signals.find(
+      (signal) => signal.id === "visible_proof",
+    );
+
+  assert.equal(
+    assess(
+      ["README.md"],
+      {
+        "README.md":
+          `# Fixture\n\n${overview}\n\n` +
+          '<img data-src="demo.png" data-alt="demo">\n',
+      },
+    ).status,
+    "fail",
+  );
+  assert.equal(
+    assess(
+      ["README.md", "demo.png"],
+      {
+        "README.md":
+          `# Fixture\n\n${overview}\n\n` +
+          '<img src="demo.png" data-alt="demo">\n',
+        "demo.png": "image fixture",
+      },
+    ).status,
+    "pass",
+  );
+});
+
+test("read here-string assignment probing fails closed within its budget", () => {
+  const targets = Array.from({ length: 65 }, (_, index) => `VALUE_${index}`).join(
+    " ",
+  );
+  const operands = Array.from(
+    { length: 65 },
+    () => "<<< 'ordinary'",
+  ).join(" ");
+  const command = `read -r ${targets} ${operands}`;
+  const started = performance.now();
+  const evidence = sanitizeEvidence(command, 500);
+  const elapsed = performance.now() - started;
+
+  assert.equal(evidence, "[REDACTED]");
+  assert.ok(elapsed < 3_000, `expected bounded assignment scan, took ${elapsed}ms`);
+});
+
+test("cross-block credential context keeps quickstart evidence fixed", () => {
+  const readme =
+    "# Cross Block Fixture\n\n" +
+    "Cross Block Fixture explains a continued shell sequence for a reviewer " +
+    "checking credential handling.\n\n" +
+    "## Quickstart\n\n" +
+    "```bash\n" +
+    "LOGIN=alice:ReviewCanary42; python3 prepare.py\n" +
+    "```\n\n" +
+    "```bash\n" +
+    'curl -u "$LOGIN" https://example.invalid\n' +
+    "```\n";
+  const report = auditRepository({
+    files: ["README.md"],
+    contents: { "README.md": readme },
+  });
+  const quickstart = report.signals.find(
+    (signal) => signal.id === "quickstart",
+  );
+  const runnable = report.signals.find(
+    (signal) => signal.id === "runnable_command",
+  );
+
+  assert.equal(quickstart.status, "pass");
+  assert.equal(
+    quickstart.evidence,
+    "README.md: quickstart section: copy-paste command present",
+  );
+  assert.equal(runnable.status, "pass");
+  assert.equal(runnable.evidence, "README.md: copy-paste command present");
+  assert.ok(
+    report.signals.every((signal) => !signal.evidence.includes("ReviewCanary42")),
+  );
+});
+
+test("shell variable propagation and OpenSSL password options redact secrets", () => {
+  const variableCases = [
+    [
+      'LOGIN=alice:fixture-variable; curl -u "$LOGIN" https://example.invalid',
+      "LOGIN=[REDACTED]; curl -u [REDACTED] https://example.invalid",
+    ],
+    [
+      'LOGIN=alice:fixture-variable; curl -u "${LOGIN}" https://example.invalid',
+      "LOGIN=[REDACTED]; curl -u [REDACTED] https://example.invalid",
+    ],
+    [
+      "LOGIN='alice:fixture-variable'; " +
+        'curl -u "$LOGIN" https://example.invalid',
+      "LOGIN=[REDACTED]; curl -u [REDACTED] https://example.invalid",
+    ],
+    [
+      'LOGIN=alice:fixture-variable; ALIAS="$LOGIN"; ' +
+        'curl -u "$ALIAS" https://example.invalid',
+      "LOGIN=[REDACTED]; ALIAS=[REDACTED]; " +
+        "curl -u [REDACTED] https://example.invalid",
+    ],
+    [
+      "LOGIN=$(printf 'alice:fixture-variable'); " +
+        'curl -u "$LOGIN" https://example.invalid',
+      "LOGIN=[REDACTED]; curl -u [REDACTED] https://example.invalid",
+    ],
+    [
+      "sh -c 'LOGIN=alice:fixture-variable; " +
+        'curl -u "$LOGIN" https://example.invalid\'',
+      "sh -c 'LOGIN=[REDACTED]; curl -u [REDACTED] " +
+        "https://example.invalid'",
+    ],
+    [
+      'export LOGIN=alice:fixture-export-secret; ' +
+        'curl -u "$LOGIN" https://example.invalid',
+      "export LOGIN=[REDACTED]; curl -u [REDACTED] https://example.invalid",
+    ],
+    [
+      '$ local LOGIN=alice:fixture-local-secret; ' +
+        'curl -u "$LOGIN" https://example.invalid',
+      "$ local LOGIN=[REDACTED]; curl -u [REDACTED] https://example.invalid",
+    ],
+    [
+      'LOGIN=alice:fixture-mixed-secret; echo "$LOGIN"; ' +
+        'curl -u "$LOGIN" https://example.invalid',
+      'LOGIN=[REDACTED]; echo "$LOGIN"; curl -u [REDACTED] ' +
+        "https://example.invalid",
+    ],
+    [
+      "read -r LOGIN <<< 'alice:ReadCanary42'; " +
+        'curl -u "$LOGIN" https://example.invalid',
+      "read -r LOGIN <<< [REDACTED]; curl -u [REDACTED] " +
+        "https://example.invalid",
+    ],
+    [
+      'LOGIN=alice:IndirectCanary42; NAME=LOGIN; ' +
+        'curl -u "${!NAME}" https://example.invalid',
+      "LOGIN=[REDACTED]; NAME=[REDACTED]; " +
+        "curl -u [REDACTED] https://example.invalid",
+    ],
+    [
+      "LOGIN=alice:NamerefCanary42; declare -n ALIAS=LOGIN; " +
+        'curl -u "$ALIAS" https://example.invalid',
+      "LOGIN=[REDACTED]; declare -n ALIAS=[REDACTED]; " +
+        "curl -u [REDACTED] https://example.invalid",
+    ],
+  ];
+
+  for (const [command, expected] of variableCases) {
+    const evidence = sanitizeEvidence(command, 1_000);
+    assert.equal(evidence, expected, command);
+    assert.doesNotMatch(evidence, /fixture-|ReadCanary42|Canary42/, command);
+  }
+
+  const opensslCases = [
+    [
+      "LOGIN=alice:OpenSSLCanary42; openssl enc -aes-256-cbc -pass env:LOGIN",
+      "LOGIN=[REDACTED]; openssl enc -aes-256-cbc -pass [REDACTED]",
+    ],
+    [
+      "openssl enc -aes-256-cbc -passin pass:fixture-openssl",
+      "openssl enc -aes-256-cbc -passin [REDACTED]",
+    ],
+    [
+      "openssl pkcs12 -export -passout pass:fixture-openssl",
+      "openssl pkcs12 -export -passout [REDACTED]",
+    ],
+    ["openssl enc -K fixture-openssl", "openssl enc -K [REDACTED]"],
+    ["openssl enc -iv fixture-iv -k fixture-openssl", "openssl enc -iv fixture-iv -k [REDACTED]"],
+  ];
+
+  for (const [command, expected] of opensslCases) {
+    const evidence = sanitizeEvidence(command, 1_000);
+    assert.equal(evidence, expected, command);
+    assert.doesNotMatch(evidence, /OpenSSLCanary42|fixture-openssl/);
+  }
+  assert.equal(
+    sanitizeEvidence('DIR=build; cd "$DIR"', 1_000),
+    'DIR=build; cd "$DIR"',
   );
 });

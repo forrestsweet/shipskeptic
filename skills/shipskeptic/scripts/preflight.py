@@ -30,7 +30,7 @@ from typing import Callable, Iterable, Optional, Union
 from urllib.parse import unquote, urlsplit
 
 
-VERSION = "0.4.37"
+VERSION = "0.4.38"
 MAX_TEXT_BYTES = 512_000
 MAX_SHELL_DEPTH = 32
 MAX_XARGS_MARKER_PROBES = 16
@@ -269,7 +269,7 @@ SECRET_PATTERNS = (
             r"""(?i)(?P<quote>["'])(?P<prefix>[^"'\r\n]{0,128}?"""
             r"""(?:(?:proxy-)?authorization|(?:set-)?cookie|x-api-key|"""
             r"""x-auth-token|ocp-apim-subscription-key)[ \t]*:)"""
-            r"""(?:\\[^\r\n]|(?!(?P=quote))[^\r\n])*?(?P=quote)"""
+            r"""(?:\\[^\r\n]|(?!(?P=quote))[^\\\r\n])*?(?P=quote)"""
         ),
         r"\g<quote>\g<prefix>[REDACTED]\g<quote>",
     ),
@@ -3842,6 +3842,7 @@ OPENSSL_ENV_VARIABLE_REFERENCE = re.compile(
 SHELL_VARIABLE_PROBE_PREFIX = "LOGICAL_SHELL_VARIABLE_VALUE_SENTINEL"
 SHELL_VARIABLE_PROBE_ATTEMPTS = 16
 MAX_SHELL_VARIABLE_REFERENCES = 4096
+MAX_SHELL_ASSIGNMENTS = 4096
 SHELL_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 READ_ARGUMENT_OPTIONS = {"a", "d", "i", "n", "N", "p", "t", "u"}
 READ_FLAG_OPTIONS = {"e", "r", "s"}
@@ -4136,6 +4137,11 @@ def _shell_assignment_records(
                     segment, depth + 1
                 )
                 if operand_ranges is None:
+                    return None
+                if (
+                    len(targets) * max(1, len(operand_ranges))
+                    > MAX_SHELL_ASSIGNMENTS
+                ):
                     return None
                 if not operand_ranges:
                     for target in targets:
@@ -5286,11 +5292,226 @@ TEST_CONTENT = re.compile(
         (?:^|\s)func[ \t]+Test[A-Za-z0-9_]*[ \t]*\(
     )"""
 )
+JAVASCRIPT_TEST_STRUCTURE = re.compile(
+    r"""(?ix)(?:
+        (?:^|\s)(?:async[ \t]+)?def[ \t]+test[_A-Za-z0-9]*[ \t]*\(
+        |
+        (?:^|\s)def[ \t]+test[_A-Za-z0-9]*[ \t]*(?:\r?\n|$)
+        |
+        \b(?:void|fun|function)[ \t]+test[_A-Za-z0-9]*[ \t]*\(
+        |
+        @(?:Test|ParameterizedTest|TestMethod)\b
+        |
+        \#\[test\]
+        |
+        \[(?:Fact|Theory|TestMethod|Test)\]
+        |
+        (?<![.])\b(?:describe|it|test)[ \t]*\(
+        |
+        (?:^|\s)func[ \t]+Test[A-Za-z0-9_]*[ \t]*\(
+    )"""
+)
+JAVASCRIPT_TEST_ASSERTION = re.compile(
+    r"""(?<![.\w$])\b(?:assert[A-Za-z0-9_]*|expect)[ \t]*\("""
+)
 PYTHON_TEST_CONTENT = re.compile(
     r"""(?ix)(?:
         (?:^|\s)(?:async[ \t]+)?def[ \t]+test[_A-Za-z0-9]*[ \t]*\(
     )"""
 )
+RUST_TEST_CONTENT = re.compile(r"\#\[test\]")
+POWERSHELL_TEST_CONTENT = re.compile(
+    r"(?im)(?:^|[;{}\r\n])[ \t]*((?:Describe|Context|It)\b)(?=[ \t]*\{)"
+)
+
+
+def _powershell_has_pester_tests(visible_code: str) -> bool:
+    matches = list(POWERSHELL_TEST_CONTENT.finditer(visible_code))
+    if not matches:
+        return False
+    stack: list[bool] = []
+    match_index = 0
+    for index, character in enumerate(visible_code):
+        if (
+            match_index < len(matches)
+            and index == matches[match_index].start(1)
+        ):
+            if not any(stack):
+                return True
+            match_index += 1
+        if character == "{":
+            prefix = visible_code[max(0, index - 256) : index]
+            stack.append(
+                re.search(r"\bfunction\b[^{};]*$", prefix, re.IGNORECASE)
+                is not None
+            )
+        elif character == "}" and stack:
+            stack.pop()
+    return False
+
+
+def _javascript_has_test_content(visible_code: str) -> bool:
+    if JAVASCRIPT_TEST_STRUCTURE.search(visible_code) is not None:
+        return True
+    candidates = list(JAVASCRIPT_TEST_ASSERTION.finditer(visible_code))
+    if not candidates:
+        return False
+    brace_depth = 0
+    paren_depth = 0
+    bracket_depth = 0
+    arrow_depths: list[tuple[int, int, int]] = []
+    arrow_waiting: list[tuple[int, int, int]] = []
+    candidate_index = 0
+    index = 0
+    length = len(visible_code)
+    while index < length and candidate_index < len(candidates):
+        candidate = candidates[candidate_index]
+        if index == candidate.start():
+            if (
+                brace_depth == 0
+                and not arrow_depths
+                and re.search(
+                    r"\bfunction[ \t]*$",
+                    visible_code[max(0, index - 32) : index],
+                )
+                is None
+            ):
+                return True
+            candidate_index += 1
+        character = visible_code[index]
+        if character in "\"'`":
+            quote = character
+            index += 1
+            while index < length:
+                if visible_code[index] == "\\":
+                    index += 2
+                    continue
+                if visible_code[index] == quote:
+                    index += 1
+                    break
+                index += 1
+            continue
+        if character == "=" and visible_code.startswith("=>", index):
+            depths = (brace_depth, paren_depth, bracket_depth)
+            lookahead = index + 2
+            while lookahead < length and visible_code[lookahead].isspace():
+                lookahead += 1
+            if lookahead < length and visible_code[lookahead] == "{":
+                arrow_waiting.append(depths)
+            else:
+                arrow_depths.append(depths)
+            index += 2
+            continue
+        if character == "{":
+            depths = (brace_depth, paren_depth, bracket_depth)
+            if arrow_waiting and arrow_waiting[-1] == depths:
+                arrow_waiting.pop()
+            brace_depth += 1
+            arrow_depths = [
+                depth
+                for depth in arrow_depths
+                if depth[0] < brace_depth
+            ]
+        elif character == "}":
+            brace_depth = max(0, brace_depth - 1)
+            arrow_depths = [
+                depth
+                for depth in arrow_depths
+                if depth[0] <= brace_depth
+            ]
+            arrow_waiting = [
+                depth
+                for depth in arrow_waiting
+                if depth[0] <= brace_depth
+            ]
+        elif character == "(":
+            paren_depth += 1
+        elif character == ")":
+            paren_depth = max(0, paren_depth - 1)
+            arrow_depths = [
+                depth
+                for depth in arrow_depths
+                if depth[1] <= paren_depth
+            ]
+        elif character == "[":
+            bracket_depth += 1
+        elif character == "]":
+            bracket_depth = max(0, bracket_depth - 1)
+            arrow_depths = [
+                depth
+                for depth in arrow_depths
+                if depth[2] <= bracket_depth
+            ]
+        elif character == ";":
+            current = (brace_depth, paren_depth, bracket_depth)
+            arrow_depths = [
+                depth for depth in arrow_depths if depth != current
+            ]
+        index += 1
+    return False
+
+
+def _python_has_test_content(content: str) -> bool:
+    try:
+        tree = ast.parse(content)
+    except (SyntaxError, ValueError, TypeError, RecursionError):
+        return False
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if node.name.startswith("test"):
+                return True
+    testcase_aliases: set[str] = set()
+    unittest_modules: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "unittest":
+                    unittest_modules.add(alias.asname or "unittest")
+        elif isinstance(node, ast.ImportFrom) and node.module in {
+            "unittest",
+            "unittest.case",
+        }:
+            for alias in node.names:
+                if alias.name == "TestCase":
+                    testcase_aliases.add(alias.asname or alias.name)
+    classes = {
+        node.name: node
+        for node in tree.body
+        if isinstance(node, ast.ClassDef)
+    }
+
+    def has_test_method(node: ast.ClassDef) -> bool:
+        return any(
+            isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and statement.name.startswith("test")
+            for statement in node.body
+        )
+
+    def is_testcase_class(node: ast.ClassDef, seen: set[str]) -> bool:
+        for base in node.bases:
+            if isinstance(base, ast.Name):
+                if base.id in testcase_aliases:
+                    return True
+                parent = classes.get(base.id)
+                if parent is not None and base.id not in seen:
+                    seen.add(base.id)
+                    if is_testcase_class(parent, seen):
+                        return True
+            elif (
+                isinstance(base, ast.Attribute)
+                and base.attr == "TestCase"
+                and isinstance(base.value, ast.Name)
+                and base.value.id in unittest_modules
+            ):
+                return True
+        return False
+
+    for node in classes.values():
+        if not has_test_method(node):
+            continue
+        if node.name.startswith("Test") or is_testcase_class(node, {node.name}):
+            return True
+    return False
 
 
 def _mask_source_chunk(chunk: str) -> str:
@@ -5407,12 +5628,18 @@ def _cpp_raw_string_end(text: str, index: int) -> Optional[int]:
 
 
 def _javascript_regex_literal_end(
-    content: str, index: int
+    content: str,
+    index: int,
+    budget: Optional[list[int]] = None,
 ) -> Optional[int]:
     cursor = index + 1
     length = len(content)
     in_character_class = False
     while cursor < length:
+        if budget is not None:
+            if budget[0] <= 0:
+                return None
+            budget[0] -= 1
         character = content[cursor]
         if character in "\r\n":
             return None
@@ -5438,6 +5665,205 @@ def _javascript_regex_literal_end(
     return None
 
 
+def _heredoc_delimiter_word(
+    text: str, index: int, *, shell: bool
+) -> Optional[tuple[int, str]]:
+    length = len(text)
+    if index >= length or text[index] in "\r\n":
+        return None
+    if shell and text[index] == "\\":
+        index += 1
+        if index >= length:
+            return None
+    character = text[index]
+    if character in {"'", '"'}:
+        quote = character
+        cursor = index + 1
+        pieces: list[str] = []
+        while cursor < length:
+            current = text[cursor]
+            if current in "\r\n":
+                return None
+            if current == "\\" and quote == '"':
+                if cursor + 1 >= length or text[cursor + 1] in "\r\n":
+                    return None
+                pieces.append(text[cursor + 1])
+                cursor += 2
+                continue
+            if current == quote:
+                delimiter = "".join(pieces)
+                if not delimiter:
+                    return None
+                return cursor + 1, delimiter
+            pieces.append(current)
+            cursor += 1
+        return None
+    if not (
+        character == "_"
+        or "A" <= character <= "Z"
+        or (shell and "a" <= character <= "z")
+    ):
+        return None
+    cursor = index + 1
+    while cursor < length and (
+        text[cursor] == "_"
+        or text[cursor].isalnum()
+    ):
+        cursor += 1
+    return cursor, text[index:cursor]
+
+
+def _heredoc_opener(
+    text: str, index: int, style: str
+) -> Optional[tuple[int, str, str]]:
+    length = len(text)
+    if style == "php":
+        if not text.startswith("<<<", index):
+            return None
+        cursor = index + 3
+        while cursor < length and text[cursor] in " \t":
+            cursor += 1
+        parsed = _heredoc_delimiter_word(text, cursor, shell=False)
+        if parsed is None:
+            return None
+        end, delimiter = parsed
+        return end, delimiter, "indent"
+    if not text.startswith("<<", index) or text.startswith("<<<", index):
+        return None
+    cursor = index + 2
+    if style == "shell":
+        mode = "exact"
+        if cursor < length and text[cursor] == "-":
+            mode = "tabs"
+            cursor += 1
+        while cursor < length and text[cursor] in " \t":
+            cursor += 1
+        parsed = _heredoc_delimiter_word(text, cursor, shell=True)
+        if parsed is None:
+            return None
+        end, delimiter = parsed
+        return end, delimiter, mode
+    mode = "exact"
+    if cursor < length and text[cursor] in "-~":
+        mode = "indent"
+        cursor += 1
+    if cursor < length and text[cursor] not in {"'", '"'} and not (
+        text[cursor] == "_" or "A" <= text[cursor] <= "Z"
+    ):
+        return None
+    parsed = _heredoc_delimiter_word(text, cursor, shell=False)
+    if parsed is None:
+        return None
+    end, delimiter = parsed
+    return end, delimiter, mode
+
+
+def _heredoc_body_end(
+    content: str,
+    start: int,
+    delimiter: str,
+    mode: str,
+    *,
+    php: bool,
+) -> tuple[int, int, bool]:
+    cursor = start
+    length = len(content)
+    while cursor <= length:
+        line_end = content.find("\n", cursor)
+        next_cursor = length if line_end < 0 else line_end + 1
+        raw = content[cursor:line_end if line_end >= 0 else length]
+        if raw.endswith("\r"):
+            raw = raw[:-1]
+        if php:
+            candidate = raw.lstrip(" \t")
+            matches = candidate.startswith(delimiter) and (
+                len(candidate) == len(delimiter)
+                or not (
+                    candidate[len(delimiter)] == "_"
+                    or candidate[len(delimiter)].isalnum()
+                )
+            )
+        elif mode == "indent":
+            matches = raw.lstrip(" \t") == delimiter
+        elif mode == "tabs":
+            matches = raw.lstrip("\t") == delimiter
+        else:
+            matches = raw == delimiter
+        if matches:
+            return cursor, next_cursor, True
+        if line_end < 0:
+            break
+        cursor = next_cursor
+    return length, length, False
+
+
+def _mask_shell_heredoc_bodies(text: str) -> str:
+    if "<<" not in text:
+        return text
+    mask = bytearray(len(text))
+    pending: list[tuple[str, str]] = []
+    cursor = 0
+    length = len(text)
+    quote = ""
+    while cursor < length:
+        character = text[cursor]
+        if quote:
+            if character == "\\" and quote == '"':
+                cursor += 2
+                continue
+            if character == quote:
+                quote = ""
+            cursor += 1
+            continue
+        if character in {"'", '"'}:
+            quote = character
+            cursor += 1
+            continue
+        if (
+            character == "#"
+            and (cursor == 0 or text[cursor - 1].isspace())
+        ):
+            newline = text.find("\n", cursor)
+            if newline < 0:
+                break
+            cursor = newline
+            continue
+        if character == "<":
+            opener = _heredoc_opener(text, cursor, "shell")
+            if opener is not None:
+                end, delimiter, mode = opener
+                pending.append((delimiter, mode))
+                cursor = end
+                continue
+        if character == "\n" and pending:
+            body_cursor = cursor + 1
+            for delimiter, mode in pending:
+                body_end, next_cursor, closed = _heredoc_body_end(
+                    text,
+                    body_cursor,
+                    delimiter,
+                    mode,
+                    php=False,
+                )
+                if body_end > body_cursor:
+                    mask[body_cursor:body_end] = b"\x01" * (
+                        body_end - body_cursor
+                    )
+                body_cursor = next_cursor
+                if not closed:
+                    break
+            pending.clear()
+            cursor = body_cursor
+            continue
+        cursor += 1
+    return "".join(
+        character
+        if not mask[index] or character == "\n"
+        else " "
+        for index, character in enumerate(text)
+    )
+
+
 def _source_without_comments_and_strings(
     path: str,
     content: str,
@@ -5459,7 +5885,14 @@ def _source_without_comments_and_strings(
     cpp_source = extension in {".c", ".cc", ".cpp"}
     csharp_source = extension == ".cs"
     go_source = extension == ".go"
-    javascript_source = extension in {".js", ".jsx", ".mjs", ".ts", ".tsx"}
+    javascript_source = extension in {
+        ".cjs",
+        ".js",
+        ".jsx",
+        ".mjs",
+        ".ts",
+        ".tsx",
+    }
     if shell_source:
         line_comments = ("#",)
         block_comments: tuple[tuple[str, str], ...] = ()
@@ -5483,9 +5916,16 @@ def _source_without_comments_and_strings(
     pieces: list[str] = []
     cursor = 0
     length = len(content)
+    javascript_regex_budget = [max(1024, length * 4)]
     regex_allowed = True
     pending_control_paren = False
     paren_regex_stack: list[bool] = []
+    brace_regex_stack: list[bool] = []
+    pending_block_statement = False
+    pending_declaration_block = False
+    statement_start = True
+    declaration_context = True
+    pending_heredocs: list[tuple[str, str, bool]] = []
     control_paren_keywords = {
         "catch",
         "for",
@@ -5509,6 +5949,42 @@ def _source_without_comments_and_strings(
         "yield",
     }
     while cursor < length:
+        if pending_heredocs and content[cursor] == "\n":
+            pieces.append("\n")
+            cursor += 1
+            for delimiter, mode, is_php in pending_heredocs:
+                body_end, next_cursor, closed = _heredoc_body_end(
+                    content,
+                    cursor,
+                    delimiter,
+                    mode,
+                    php=is_php,
+                )
+                if body_end > cursor:
+                    pieces.append(_mask_source_chunk(content[cursor:body_end]))
+                if closed:
+                    pieces.append(content[body_end:next_cursor])
+                cursor = next_cursor
+                if not closed:
+                    return "".join(pieces)
+            pending_heredocs.clear()
+            continue
+        if (
+            (shell_source or ruby_source or php_source)
+            and content[cursor] == "<"
+        ):
+            style = (
+                "shell"
+                if shell_source
+                else ("ruby" if ruby_source else "php")
+            )
+            opener = _heredoc_opener(content, cursor, style)
+            if opener is not None:
+                end, delimiter, mode = opener
+                pending_heredocs.append((delimiter, mode, php_source))
+                pieces.append(content[cursor:end])
+                cursor = end
+                continue
         if (
             ruby_source
             and (cursor == 0 or content[cursor - 1] == "\n")
@@ -5587,13 +6063,19 @@ def _source_without_comments_and_strings(
             and content[cursor] == "/"
             and regex_allowed
         ):
-            regex_end = _javascript_regex_literal_end(content, cursor)
+            regex_end = _javascript_regex_literal_end(
+                content, cursor, javascript_regex_budget
+            )
             if regex_end is not None:
                 pieces.append(
                     _mask_source_chunk(content[cursor:regex_end])
                 )
                 cursor = regex_end
                 regex_allowed = False
+                pending_control_paren = False
+                pending_block_statement = False
+                statement_start = False
+                declaration_context = False
                 continue
         if (
             rust_source
@@ -5648,6 +6130,10 @@ def _source_without_comments_and_strings(
             cursor = end
             if javascript_source:
                 regex_allowed = False
+                pending_control_paren = False
+                pending_block_statement = False
+                statement_start = False
+                declaration_context = False
             continue
         if powershell_source and content.startswith(("@'", '@"'), cursor):
             closing = content.find(content[cursor + 1] + "@", cursor + 2)
@@ -5688,6 +6174,10 @@ def _source_without_comments_and_strings(
             cursor = end
             if javascript_source:
                 regex_allowed = False
+                pending_control_paren = False
+                pending_block_statement = False
+                statement_start = False
+                declaration_context = False
             continue
         if javascript_source and content[cursor].isalpha():
             end = cursor + 1
@@ -5697,13 +6187,35 @@ def _source_without_comments_and_strings(
             pieces.append(token)
             cursor = end
             folded = token.casefold()
+            declaration_position = declaration_context
+            statement_start = False
+            pending_block_statement = False
             regex_allowed = folded in javascript_regex_prefix_keywords
             if folded in control_paren_keywords:
                 pending_control_paren = True
+                declaration_context = False
+            elif folded in {"else", "do", "finally", "try"}:
+                regex_allowed = True
+                statement_start = True
+                pending_block_statement = True
+                declaration_context = True
+            elif (
+                declaration_position
+                and folded in {"async", "default", "export"}
+            ):
+                declaration_context = True
+            elif (
+                declaration_position
+                and folded in {"class", "function"}
+            ):
+                pending_declaration_block = True
+                declaration_context = False
             elif folded == "await" and pending_control_paren:
                 regex_allowed = True
+                declaration_context = False
             else:
                 pending_control_paren = False
+                declaration_context = False
             continue
         if javascript_source and (
             content[cursor] == "_"
@@ -5720,6 +6232,10 @@ def _source_without_comments_and_strings(
             pieces.append(content[cursor:end])
             cursor = end
             regex_allowed = False
+            pending_control_paren = False
+            pending_block_statement = False
+            statement_start = False
+            declaration_context = False
             continue
         if javascript_source and (
             content[cursor].isdigit()
@@ -5737,31 +6253,93 @@ def _source_without_comments_and_strings(
             pieces.append(content[cursor:end])
             cursor = end
             regex_allowed = False
+            pending_control_paren = False
+            pending_block_statement = False
+            statement_start = False
+            declaration_context = False
             continue
         if javascript_source:
             character = content[cursor]
             if character == "(":
                 paren_regex_stack.append(pending_control_paren)
                 pending_control_paren = False
+                pending_block_statement = False
+                statement_start = False
+                declaration_context = False
                 regex_allowed = True
             elif character == ")":
-                regex_allowed = (
+                closes_control_paren = (
                     paren_regex_stack.pop()
                     if paren_regex_stack
                     else False
                 )
+                regex_allowed = closes_control_paren
+                statement_start = closes_control_paren
+                declaration_context = closes_control_paren
+                if (
+                    pending_declaration_block
+                    and not paren_regex_stack
+                ):
+                    pending_block_statement = True
+                    pending_declaration_block = False
+                else:
+                    pending_block_statement = closes_control_paren
                 pending_control_paren = False
-            elif character in "[{":
+            elif character == "[":
                 regex_allowed = True
                 pending_control_paren = False
-            elif character in "]}":
+                pending_block_statement = False
+                statement_start = False
+                declaration_context = False
+            elif character == "{":
+                is_block = (
+                    pending_block_statement
+                    or pending_control_paren
+                    or (
+                        pending_declaration_block
+                        and not paren_regex_stack
+                    )
+                    or statement_start
+                )
+                brace_regex_stack.append(is_block)
+                regex_allowed = True
+                pending_control_paren = False
+                pending_block_statement = False
+                if pending_declaration_block and not paren_regex_stack:
+                    pending_declaration_block = False
+                statement_start = is_block
+                declaration_context = is_block
+            elif character == "]":
                 regex_allowed = False
                 pending_control_paren = False
+                pending_block_statement = False
+                statement_start = False
+                declaration_context = False
+            elif character == "}":
+                is_block = (
+                    brace_regex_stack.pop()
+                    if brace_regex_stack
+                    else False
+                )
+                regex_allowed = is_block
+                pending_control_paren = False
+                pending_block_statement = False
+                statement_start = is_block
+                declaration_context = is_block
             elif character in " \t\r\n":
                 pass
             elif character == ".":
                 regex_allowed = False
                 pending_control_paren = False
+                pending_block_statement = False
+                statement_start = False
+                declaration_context = False
+            elif character == ";":
+                regex_allowed = True
+                pending_control_paren = False
+                pending_block_statement = False
+                statement_start = True
+                declaration_context = True
             elif (
                 character in "+-"
                 and content.startswith(character * 2, cursor)
@@ -5770,10 +6348,16 @@ def _source_without_comments_and_strings(
                 cursor += 2
                 regex_allowed = False
                 pending_control_paren = False
+                pending_block_statement = False
+                statement_start = False
+                declaration_context = False
                 continue
             else:
                 regex_allowed = True
                 pending_control_paren = False
+                pending_block_statement = False
+                statement_start = False
+                declaration_context = False
         pieces.append(content[cursor])
         cursor += 1
     return "".join(pieces)
@@ -5803,6 +6387,7 @@ def is_test_file(path: str, content: Optional[str] = None) -> bool:
         ".bats",
         ".c",
         ".cc",
+        ".cjs",
         ".cpp",
         ".cs",
         ".go",
@@ -5832,7 +6417,16 @@ def is_test_file(path: str, content: Optional[str] = None) -> bool:
         if not visible_code.strip():
             return False
         if name.endswith(".py"):
-            return PYTHON_TEST_CONTENT.search(visible_code) is not None
+            return _python_has_test_content(content)
+        if name.endswith(".rs"):
+            return RUST_TEST_CONTENT.search(visible_code) is not None
+        if name.endswith((".cjs", ".js", ".jsx", ".mjs", ".ts", ".tsx")):
+            return _javascript_has_test_content(visible_code)
+        if name.endswith(".ps1"):
+            return (
+                _powershell_has_pester_tests(visible_code)
+                or TEST_CONTENT.search(visible_code) is not None
+            )
         if name.endswith(".php") and any(
             re.search(
                 r"@test(?![A-Za-z0-9_])",
@@ -5844,11 +6438,13 @@ def is_test_file(path: str, content: Optional[str] = None) -> bool:
         ):
             return True
         return TEST_CONTENT.search(visible_code) is not None
+    if name.endswith(".rs"):
+        return True
     if (
         name.startswith("test_")
         or re.search(r"_test\.[^.]+$", name)
         or re.search(r"\.(?:test|spec)\.[^.]+$", name)
-        or re.search(r"tests?\.(?:cs|swift)$", name)
+        or re.search(r"tests?\.(?:cs|swift|ps1)$", name)
         or re.search(r"_spec\.rb$", name)
         or name.endswith(".bats")
         or (
@@ -5987,7 +6583,7 @@ def frontmatter(text: str) -> dict[str, str]:
 def _atx_heading(line: str) -> Optional[tuple[int, str]]:
     index = 0
     length = len(line)
-    while index < length and index < 3 and line[index] in " \t":
+    while index < length and index < 3 and line[index] == " ":
         index += 1
     if index >= length or line[index] != "#":
         return None
@@ -6283,16 +6879,6 @@ def _masked_readme_code(
     )
 
 
-MARKDOWN_RENDERED_LINK_START = re.compile(
-    r"(!?)\[([^\]\r\n]*)\]\("
-)
-MARKDOWN_RENDERED_REFERENCE_LINK = re.compile(
-    r"(!?)\[([^\]\r\n]+)\]\[[^\]\r\n]*\]"
-)
-MARKDOWN_RENDERED_SHORTCUT_LINK = re.compile(
-    r"(!?)\[([^\]\r\n]+)\]"
-)
-HTML_RENDERED_TAG = re.compile(r"</?[A-Za-z][^>\r\n]*>")
 RST_RENDERED_INTERPRETED_LINK = re.compile(
     r"`([^`\r\n]+)`_+"
 )
@@ -6335,19 +6921,152 @@ def _strip_markdown_link_destinations(text: str) -> str:
     pieces: list[str] = []
     cursor = 0
     search = 0
-    while search < len(text):
-        match = MARKDOWN_RENDERED_LINK_START.search(text, search)
-        if match is None:
+    length = len(text)
+    while search < length:
+        opening = text.find("[", search)
+        if opening < 0:
             break
-        destination_end = _markdown_link_destination_end(text, match.end())
-        if destination_end is None:
-            newline = text.find("\n", match.end())
-            search = len(text) if newline < 0 else newline + 1
+        closing = text.find("]", opening + 1)
+        if closing < 0:
+            break
+        line_break = text.find("\n", opening + 1)
+        carriage_return = text.find("\r", opening + 1)
+        if carriage_return >= 0 and (
+            line_break < 0 or carriage_return < line_break
+        ):
+            line_break = carriage_return
+        if line_break >= 0 and line_break < closing:
+            search = line_break + 1
+            if (
+                text[line_break] == "\r"
+                and search < length
+                and text[search] == "\n"
+            ):
+                search += 1
             continue
-        pieces.append(text[cursor : match.start()])
-        pieces.append(match.group(2))
+        if closing + 1 >= length or text[closing + 1] != "(":
+            search = closing + 1
+            continue
+        destination_end = _markdown_link_destination_end(
+            text, closing + 2
+        )
+        if destination_end is None:
+            newline = text.find("\n", closing + 2)
+            if newline < 0:
+                carriage = text.find("\r", closing + 2)
+                newline = carriage
+            search = length if newline < 0 else newline + 1
+            continue
+        match_start = opening
+        if opening > cursor and text[opening - 1] == "!":
+            match_start = opening - 1
+        pieces.append(text[cursor:match_start])
+        pieces.append(text[opening + 1 : closing])
         cursor = destination_end
         search = destination_end
+    if not pieces:
+        return text
+    pieces.append(text[cursor:])
+    return "".join(pieces)
+
+
+def _strip_markdown_reference_and_shortcut_links(text: str) -> str:
+    pieces: list[str] = []
+    cursor = 0
+    search = 0
+    length = len(text)
+    while search < length:
+        opening = text.find("[", search)
+        if opening < 0:
+            break
+        closing = text.find("]", opening + 1)
+        if closing < 0:
+            break
+        line_break = text.find("\n", opening + 1)
+        carriage_return = text.find("\r", opening + 1)
+        if carriage_return >= 0 and (
+            line_break < 0 or carriage_return < line_break
+        ):
+            line_break = carriage_return
+        if line_break >= 0 and line_break < closing:
+            search = line_break + 1
+            if (
+                text[line_break] == "\r"
+                and search < length
+                and text[search] == "\n"
+            ):
+                search += 1
+            continue
+        if closing == opening + 1:
+            search = closing + 1
+            continue
+        match_end = closing + 1
+        if (
+            match_end < length
+            and text[match_end] == "["
+        ):
+            destination_close = text.find("]", match_end + 1)
+            if destination_close >= 0:
+                destination_line_break = text.find(
+                    "\n", match_end + 1
+                )
+                destination_carriage = text.find(
+                    "\r", match_end + 1
+                )
+                if destination_carriage >= 0 and (
+                    destination_line_break < 0
+                    or destination_carriage < destination_line_break
+                ):
+                    destination_line_break = destination_carriage
+                if (
+                    destination_line_break < 0
+                    or destination_close < destination_line_break
+                ):
+                    match_end = destination_close + 1
+        match_start = opening
+        if opening > cursor and text[opening - 1] == "!":
+            match_start = opening - 1
+        pieces.append(text[cursor:match_start])
+        pieces.append(text[opening + 1 : closing])
+        cursor = match_end
+        search = match_end
+    if not pieces:
+        return text
+    pieces.append(text[cursor:])
+    return "".join(pieces)
+
+
+def _strip_html_render_tags(text: str) -> str:
+    pieces: list[str] = []
+    cursor = 0
+    search = 0
+    length = len(text)
+    while search < length:
+        opening = text.find("<", search)
+        if opening < 0:
+            break
+        letter = opening + 1
+        if letter < length and text[letter] == "/":
+            letter += 1
+        if (
+            letter >= length
+            or not (
+                "A" <= text[letter] <= "Z"
+                or "a" <= text[letter] <= "z"
+            )
+        ):
+            search = opening + 1
+            continue
+        end = letter + 1
+        while end < length and text[end] not in ">\r\n":
+            end += 1
+        if end < length and text[end] == ">":
+            pieces.append(text[cursor:opening])
+            pieces.append(" ")
+            cursor = end + 1
+            search = cursor
+        else:
+            search = end
     if not pieces:
         return text
     pieces.append(text[cursor:])
@@ -6385,11 +7104,14 @@ def _rendered_code_masked(text: str, format_kind: str) -> str:
         ranges = _markdown_code_line_ranges(text)
         delimiter_length = None
     mask = _line_mask(text, ranges)
-    for opening_start, _, _, closing_end in _inline_code_pairs(
+    for opening_start, opening_end, closing_start, closing_end in _inline_code_pairs(
         text, mask, delimiter_length=delimiter_length
     ):
-        mask[opening_start:closing_end] = b"\x01" * (
-            closing_end - opening_start
+        mask[opening_start:opening_end] = b"\x01" * (
+            opening_end - opening_start
+        )
+        mask[closing_start:closing_end] = b"\x01" * (
+            closing_end - closing_start
         )
     return "".join(
         character if not mask[index] or character == "\n" else " "
@@ -6411,9 +7133,8 @@ def _rendered_readme_text(
     text = _rendered_code_masked(text, format_kind)
     if format_kind != "rst":
         text = _strip_markdown_link_destinations(text)
-        text = MARKDOWN_RENDERED_REFERENCE_LINK.sub(r"\2", text)
-        text = MARKDOWN_RENDERED_SHORTCUT_LINK.sub(r"\2", text)
-    text = HTML_RENDERED_TAG.sub(" ", text)
+        text = _strip_markdown_reference_and_shortcut_links(text)
+    text = _strip_html_render_tags(text)
     lines: list[str] = []
     for line in text.split("\n"):
         if format_kind == "rst":
@@ -6573,6 +7294,11 @@ def _markdown_fenced_block_records(
             body = []
         else:
             body.append(line)
+    if fence is not None:
+        unclosed_body = body[:-1] if body and body[-1] == "" else body
+        records.append(
+            (opened_at, len(lines), fence[2], "\n".join(unclosed_body))
+        )
     return records
 
 
@@ -7521,7 +8247,8 @@ def has_non_badge_visual(
         r"<img\b[^<>]*>", visible, flags=re.IGNORECASE
     ):
         source = re.search(
-            r"""\bsrc[ \t]*=[ \t]*(?:"([^"]+)"|'([^']+)'|([^\s>]+))""",
+            r"""(?<![A-Za-z0-9_:\-])src(?![A-Za-z0-9_:\-])"""
+            r"""[ \t]*=[ \t]*(?:"([^"]+)"|'([^']+)'|([^\s>]+))""",
             tag,
             flags=re.IGNORECASE,
         )
@@ -7529,7 +8256,8 @@ def has_non_badge_visual(
             continue
         url = next(group for group in source.groups() if group is not None)
         alt_match = re.search(
-            r"""\balt[ \t]*=[ \t]*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""",
+            r"""(?<![A-Za-z0-9_:\-])alt(?![A-Za-z0-9_:\-])"""
+            r"""[ \t]*=[ \t]*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""",
             tag,
             flags=re.IGNORECASE,
         )
@@ -8113,6 +8841,7 @@ def first_runnable_command(
 def _first_runnable_command_with_context(
     blocks: Iterable[Union[str, tuple[str, str]]],
     credential_context: Iterable[Union[str, tuple[str, str]]] = (),
+    redact_output: bool = True,
 ) -> Optional[str]:
     def normalized_entries(
         items: Iterable[Union[str, tuple[str, str]]],
@@ -8126,7 +8855,6 @@ def _first_runnable_command_with_context(
         return result
 
     entries = normalized_entries(blocks)
-    context_entries = normalized_entries(credential_context)
 
     def find_candidate(
         language: Optional[str], body: str
@@ -8161,6 +8889,9 @@ def _first_runnable_command_with_context(
                 break
     if detected is None:
         return None
+    if not redact_output:
+        return "[detected]"
+    context_entries = normalized_entries(credential_context)
 
     normalized_bodies = [
         body.replace("\r\n", "\n").replace("\r", "\n")
@@ -8238,6 +8969,7 @@ TEST_COMMAND_HEADS = {
     "tox",
     "nox",
     "npm",
+    "node",
     "pnpm",
     "yarn",
     "cargo",
@@ -8319,6 +9051,17 @@ def _documented_test_command(
         ):
             matched = True
             argument_start = 3
+    elif command == "node":
+        separator = (
+            words.index("--", 1)
+            if "--" in words[1:]
+            else len(words)
+        )
+        for index in range(1, separator):
+            if words[index] in {"--test", "--test-only"}:
+                matched = True
+                argument_start = index + 1
+                break
     elif len(words) >= 2 and words[1] == "test":
         matched = True
         argument_start = 2
@@ -8330,6 +9073,7 @@ def _documented_test_command(
 def _shell_text_has_test_command(
     text: str, trust_prose: bool = False
 ) -> Optional[str]:
+    text = _mask_shell_heredoc_bodies(text)
     for raw_line in _shell_continuation_lines(text):
         line = raw_line.strip()
         if not line or line.startswith(("#", "//")):
@@ -8574,6 +9318,70 @@ def git_tag_metadata(
         os.close(root_descriptor)
 
 
+def _loose_git_tag_paths_from_fd(
+    root_descriptor: int,
+) -> tuple[list[str], Optional[str]]:
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    current_descriptor = root_descriptor
+    owns_descriptor = False
+    try:
+        for component in (".git", "refs", "tags"):
+            try:
+                before = os.stat(
+                    component,
+                    dir_fd=current_descriptor,
+                    follow_symlinks=False,
+                )
+            except OSError as error:
+                if error.errno in {errno.ENOENT, errno.ENOTDIR}:
+                    return [], None
+                return [], "loose tag metadata cannot be inspected safely"
+            if stat.S_ISLNK(before.st_mode):
+                return (
+                    [],
+                    "loose tag metadata path is a symlink and is not followed",
+                )
+            if not stat.S_ISDIR(before.st_mode):
+                return [], "loose tag metadata path is not a directory"
+            next_descriptor = -1
+            try:
+                next_descriptor = os.open(
+                    component, flags, dir_fd=current_descriptor
+                )
+                after = os.fstat(next_descriptor)
+            except OSError as error:
+                if next_descriptor >= 0:
+                    os.close(next_descriptor)
+                if error.errno in {errno.ENOENT, errno.ENOTDIR}:
+                    return [], None
+                return [], "loose tag metadata cannot be opened safely"
+            if not stat.S_ISDIR(after.st_mode) or (
+                after.st_dev,
+                after.st_ino,
+            ) != (before.st_dev, before.st_ino):
+                os.close(next_descriptor)
+                return [], "loose tag metadata changed while it was inspected"
+            if owns_descriptor:
+                os.close(current_descriptor)
+            current_descriptor = next_descriptor
+            owns_descriptor = True
+        try:
+            return (
+                list(
+                    _walk_regular_files_fd(
+                        current_descriptor, (), strict=True
+                    )
+                ),
+                None,
+            )
+        except RepositoryAccessError:
+            return [], "loose tag metadata could not be read safely"
+    finally:
+        if owns_descriptor:
+            os.close(current_descriptor)
+
+
 def _git_tag_metadata_from_fd(
     root: Path,
     root_descriptor: int,
@@ -8619,6 +9427,7 @@ def _git_tag_metadata_from_fd(
     tags: set[str] = set()
     packed_refs_truncated = False
     packed_refs_unavailable = False
+    loose_refs_warning: Optional[str] = None
     if reader is None:
         try:
             packed_refs, packed_refs_truncated = _read_text_from_fd_status(
@@ -8647,23 +9456,22 @@ def _git_tag_metadata_from_fd(
             if valid_tag_name(name):
                 tags.add(name)
 
-    prefix = (".git", "refs", "tags")
-    prefix_text = "/".join(prefix) + "/"
-    for relative in _walk_regular_files_from_fd(
-        root_descriptor, ".git/refs/tags", checked=checked
-    ):
-        if relative.startswith(prefix_text):
-            name = relative[len(prefix_text) :]
-            if valid_tag_name(name):
-                tags.add(name)
+    loose_paths, loose_refs_warning = _loose_git_tag_paths_from_fd(
+        root_descriptor
+    )
+    for name in loose_paths:
+        if valid_tag_name(name):
+            tags.add(name)
+    warnings: list[str] = []
     if packed_refs_truncated:
-        warning = (
+        warnings.append(
             f"packed-refs exceeds the {MAX_TEXT_BYTES}-byte read limit"
         )
-    elif packed_refs_unavailable:
-        warning = "packed-refs cannot be read safely"
-    else:
-        warning = None
+    if packed_refs_unavailable:
+        warnings.append("packed-refs cannot be read safely")
+    if loose_refs_warning:
+        warnings.append(loose_refs_warning)
+    warning = "; ".join(warnings) if warnings else None
     return sorted(tags), warning
 
 
@@ -8838,14 +9646,14 @@ def _scan_pinned(root: Path, root_descriptor: int) -> dict:
     quick_command = None
     for heading, blocks_in_section in quick_block_sections:
         candidate_command = _first_runnable_command_with_context(
-            blocks_in_section, credential_context
+            blocks_in_section,
+            credential_context,
+            redact_output=False,
         )
         if candidate_command:
             quick_command = candidate_command
-            quick_runnable = (
-                heading,
-                sanitize_evidence(candidate_command, 500),
-            )
+            quick_heading = heading
+            quick_runnable = True
             break
     if quick_runnable:
         add(
@@ -8855,7 +9663,7 @@ def _scan_pinned(root: Path, root_descriptor: int) -> dict:
             "pass",
             8,
             8,
-            f"{readme}: {quick_runnable[0]}: {quick_runnable[1]}",
+            f"{readme}: quickstart section: copy-paste command present",
             "",
         )
     elif quick_heading or shell_blocks:
@@ -8878,7 +9686,9 @@ def _scan_pinned(root: Path, root_descriptor: int) -> dict:
         for _, _, language, body in inline_context
     ]
     runnable_command = _first_runnable_command_with_context(
-        [*shell_blocks, *inline_runnable_blocks], credential_context
+        [*shell_blocks, *inline_runnable_blocks],
+        credential_context,
+        redact_output=False,
     )
     if runnable_command is None and quick_command is not None:
         runnable_command = quick_command
@@ -8891,7 +9701,7 @@ def _scan_pinned(root: Path, root_descriptor: int) -> dict:
             "pass",
             8,
             8,
-            f"{readme}: {sanitize_evidence(runnable_command, 500)}",
+            f"{readme}: copy-paste command present",
             "",
         )
     elif examples_file:

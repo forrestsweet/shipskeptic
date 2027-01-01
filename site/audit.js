@@ -1,4 +1,4 @@
-export const VERSION = "0.4.37";
+export const VERSION = "0.4.38";
 export const MAX_TEXT_BYTES = 262_144;
 
 const README_NAMES = new Set([
@@ -137,9 +137,67 @@ const AWS_CONFIGURE_SET_SECRET_KEYS = new Set([
 const POSITIONAL_PARAMETER_REFERENCE =
   /\$(?:[0-9]+|\{(?:[0-9]+|[@*])[^}]*\}|[@*])/;
 const MAX_SHELL_DEPTH = 32;
+const MAX_SHELL_ASSIGNMENTS = 4096;
+const MAX_SHELL_VARIABLE_REFERENCES = 4096;
+const SHELL_VARIABLE_PROBE_PREFIX =
+  "LOGICAL_SHELL_VARIABLE_VALUE_SENTINEL";
+const SHELL_VARIABLE_PROBE_ATTEMPTS = 16;
+const OPENSSL_ENV_VARIABLE_REFERENCE =
+  /\benv:([A-Za-z_][A-Za-z0-9_]*)\b/gi;
+const PYTHON_COMMAND_NAME = /^python(?:\d+(?:\.\d+)*)?$/;
+const SHELL_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const READ_ARGUMENT_OPTIONS = new Set(["a", "d", "i", "n", "N", "p", "t", "u"]);
+const READ_FLAG_OPTIONS = new Set(["e", "r", "s"]);
+const SHELL_DECLARATION_COMMANDS = new Set([
+  "export",
+  "readonly",
+  "declare",
+  "typeset",
+  "local",
+]);
+const SHELL_WRAPPER_NAMES = new Set([
+  "sudo",
+  "env",
+  "time",
+  "timeout",
+  "command",
+  "nohup",
+  "exec",
+  "xargs",
+]);
+const REDIRECTION_OPERATORS = [
+  "&>>",
+  "&>",
+  ">>",
+  ">|",
+  ">&",
+  "<&",
+  "<<<",
+  "<<-",
+  "<<",
+  "<",
+  ">",
+];
 const SECRET_PATTERNS = [
   {
     pattern: /\b(?:gh[pousr]_[A-Za-z0-9_]{10,}|github_pat_[A-Za-z0-9_]{20,})\b/g,
+    replacement: "[REDACTED]",
+  },
+  {
+    pattern:
+      /\b(?:xox[abprs]-[A-Za-z0-9-]{10,}|xapp-[0-9]+-[A-Za-z0-9-]{10,})\b/g,
+    replacement: "[REDACTED]",
+  },
+  {
+    pattern: /\bsk-(?:(?:proj|svcacct)-)?[A-Za-z0-9_-]{20,}\b/g,
+    replacement: "[REDACTED]",
+  },
+  {
+    pattern: /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b/g,
+    replacement: "[REDACTED]",
+  },
+  {
+    pattern: /\bgl(?:pat|rt|dt|ptt|ft)-[A-Za-z0-9_-]{20,}\b/g,
     replacement: "[REDACTED]",
   },
   { pattern: /\bAKIA[0-9A-Z]{16}\b/g, replacement: "[REDACTED]" },
@@ -185,6 +243,25 @@ const SECRET_PATTERNS = [
     pattern:
       /([?&](?:sig|signature|x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-credential|x-goog-security-token)=)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^&\s"']+)/gi,
     replacement: "$1[REDACTED]",
+  },
+  {
+    pattern: new RegExp(
+      `(?<quote>["'])(?<prefix>[^"'\\r\\n]{0,128}?` +
+        `(?:(?:proxy-)?authorization|(?:set-)?cookie|x-api-key|` +
+        `x-auth-token|ocp-apim-subscription-key)[ \\t]*:)` +
+        `(?:\\\\[^\\r\\n]|(?!\\k<quote>)[^\\\\\\r\\n])*?\\k<quote>`,
+      "gi",
+    ),
+    replacement: "$<quote>$<prefix>[REDACTED]$<quote>",
+  },
+  {
+    pattern: new RegExp(
+      `(?<![\\w'"-])(?<prefix>(?:(?:proxy-)?authorization|(?:set-)?cookie|` +
+        `x-api-key|x-auth-token|ocp-apim-subscription-key)[ \\t]*:)` +
+        `(?![ \\t]*\\[REDACTED\\]["']?)[^\\r\\n]*`,
+      "gi",
+    ),
+    replacement: "$<prefix>[REDACTED]",
   },
   {
     pattern: PERCENT_ENCODED_URL_QUERY_PATTERN,
@@ -460,7 +537,7 @@ function yamlScalarValue(raw) {
 
 function parseAtxHeading(line) {
   let index = 0;
-  while (index < line.length && index < 3 && (line[index] === " " || line[index] === "\t")) {
+  while (index < line.length && index < 3 && line[index] === " ") {
     index += 1;
   }
   if (index >= line.length || line[index] !== "#") {
@@ -652,7 +729,12 @@ function lineMask(text, ranges) {
   return mask;
 }
 
-function markInlineCodeSpans(text, mask, delimiterLength = null) {
+function markInlineCodeSpans(
+  text,
+  mask,
+  delimiterLength = null,
+  maskContent = true,
+) {
   let index = 0;
   while (index < text.length) {
     if (mask[index] || text[index] !== "`") {
@@ -669,6 +751,7 @@ function markInlineCodeSpans(text, mask, delimiterLength = null) {
       continue;
     }
     let cursor = runEnd;
+    let closingStart = -1;
     let closingEnd = -1;
     while (cursor < text.length) {
       if (mask[cursor]) {
@@ -683,6 +766,7 @@ function markInlineCodeSpans(text, mask, delimiterLength = null) {
         candidateEnd += 1;
       }
       if (candidateEnd - cursor === runLength) {
+        closingStart = cursor;
         closingEnd = candidateEnd;
         break;
       }
@@ -692,24 +776,31 @@ function markInlineCodeSpans(text, mask, delimiterLength = null) {
       index = runEnd;
       continue;
     }
-    mask.fill(1, index, closingEnd);
+    if (maskContent) {
+      mask.fill(1, index, closingEnd);
+    } else {
+      mask.fill(1, index, runEnd);
+      mask.fill(1, closingStart, closingEnd);
+    }
     index = closingEnd;
   }
 }
 
-function readmeCodeMask(text) {
-  const ranges = markdownCodeLineRanges(text);
-  for (const record of rstCodeBlockRecords(text)) {
-    ranges.push([record[0], record[1]]);
-  }
+function readmeCodeMask(text, formatHint = null) {
+  const formatKind = formatHint || readmeFormat(null, text);
+  const ranges =
+    formatKind === "rst"
+      ? rstCodeBlockRecords(text).map(([start, end]) => [start, end])
+      : markdownCodeLineRanges(text);
   const mask = lineMask(text, ranges);
   markInlineCodeSpans(text, mask);
   return mask;
 }
 
-function stripHtmlComments(text) {
+function stripHtmlComments(text, formatHint = null) {
   const normalized = normalizedNewlines(text);
-  const protectedRanges = readmeCodeMask(normalized);
+  const formatKind = formatHint || readmeFormat(null, normalized);
+  const protectedRanges = readmeCodeMask(normalized, formatKind);
   const pieces = [];
   let index = 0;
   while (index < normalized.length) {
@@ -733,13 +824,77 @@ function stripHtmlComments(text) {
   return pieces.join("");
 }
 
-function visibleReadme(text) {
-  return stripHtmlComments(text);
+const RST_EXPLICIT_DIRECTIVE =
+  /^[A-Za-z0-9][A-Za-z0-9_.:-]*::(?:[ \t]|$)/;
+
+function rstIsCommentOpener(line) {
+  const stripped = line.replace(/^[ \t]+/, "");
+  if (!stripped.startsWith("..")) {
+    return false;
+  }
+  const remainder = stripped.slice(2);
+  if (remainder && remainder[0] !== " " && remainder[0] !== "\t") {
+    return false;
+  }
+  const body = remainder.replace(/^[ \t]+/, "");
+  if (!body) {
+    return true;
+  }
+  if (RST_EXPLICIT_DIRECTIVE.test(body)) {
+    return false;
+  }
+  return !["_", "|", "["].includes(body[0]);
 }
 
-function maskedReadmeCode(text) {
-  const visible = visibleReadme(text);
-  const protectedRanges = readmeCodeMask(visible);
+function stripRstComments(text) {
+  const normalized = normalizedNewlines(text);
+  const lines = normalized.split("\n");
+  const codeBlocks = new Map(
+    rstCodeBlockRecords(normalized).map(([start, end]) => [start, end]),
+  );
+  const visible = [];
+  let index = 0;
+  while (index < lines.length) {
+    const blockEnd = codeBlocks.get(index);
+    if (blockEnd !== undefined) {
+      visible.push(...lines.slice(index, blockEnd));
+      index = blockEnd;
+      continue;
+    }
+    const line = lines[index];
+    if (!rstIsCommentOpener(line)) {
+      visible.push(line);
+      index += 1;
+      continue;
+    }
+    const baseIndent = indentWidth(line);
+    visible.push(" ".repeat(line.length));
+    index += 1;
+    while (index < lines.length) {
+      const candidate = lines[index];
+      if (candidate.trim() && indentWidth(candidate) <= baseIndent) {
+        break;
+      }
+      visible.push(" ".repeat(candidate.length));
+      index += 1;
+    }
+  }
+  return visible.join("\n");
+}
+
+function visibleReadme(text, formatHint = null) {
+  let normalized = normalizedNewlines(text);
+  const formatKind = formatHint || readmeFormat(null, normalized);
+  if (formatKind === "rst") {
+    normalized = stripRstComments(normalized);
+  }
+  return stripHtmlComments(normalized, formatKind);
+}
+
+function maskedReadmeCode(text, formatHint = null) {
+  const visible = visibleReadme(text, formatHint);
+  const formatKind = formatHint || readmeFormat(null, visible);
+  const protectedRanges = readmeCodeMask(visible, formatKind);
   const pieces = [];
   for (let index = 0; index < visible.length; index += 1) {
     pieces.push(
@@ -749,11 +904,6 @@ function maskedReadmeCode(text) {
   return pieces.join("");
 }
 
-const MARKDOWN_RENDERED_LINK_START = /(!?)\[([^\]\r\n]*)\]\(/g;
-const MARKDOWN_RENDERED_REFERENCE_LINK =
-  /(!?)\[([^\]\r\n]+)\]\[[^\]\r\n]*\]/g;
-const MARKDOWN_RENDERED_SHORTCUT_LINK = /(!?)\[([^\]\r\n]+)\]/g;
-const HTML_RENDERED_TAG = /<\/?[A-Za-z][^>\r\n]*>/g;
 const RST_RENDERED_INTERPRETED_LINK = /`([^`\r\n]+)`_+/g;
 const RST_RENDERED_ROLE = /:([A-Za-z][A-Za-z0-9_-]*):`([^`\r\n]*)`/g;
 
@@ -799,25 +949,176 @@ function stripMarkdownLinkDestinations(text) {
   const pieces = [];
   let cursor = 0;
   let search = 0;
-  MARKDOWN_RENDERED_LINK_START.lastIndex = 0;
-  while (search < text.length) {
-    MARKDOWN_RENDERED_LINK_START.lastIndex = search;
-    const match = MARKDOWN_RENDERED_LINK_START.exec(text);
-    if (match === null) {
+  const length = text.length;
+  while (search < length) {
+    const opening = text.indexOf("[", search);
+    if (opening < 0) {
       break;
     }
-    const destinationEnd = markdownLinkDestinationEnd(
-      text,
-      match.index + match[0].length,
-    );
+    const closing = text.indexOf("]", opening + 1);
+    if (closing < 0) {
+      break;
+    }
+    let lineBreak = text.indexOf("\n", opening + 1);
+    const carriageReturn = text.indexOf("\r", opening + 1);
+    if (
+      carriageReturn >= 0 &&
+      (lineBreak < 0 || carriageReturn < lineBreak)
+    ) {
+      lineBreak = carriageReturn;
+    }
+    if (lineBreak >= 0 && lineBreak < closing) {
+      search = lineBreak + 1;
+      if (
+        text[lineBreak] === "\r" &&
+        search < length &&
+        text[search] === "\n"
+      ) {
+        search += 1;
+      }
+      continue;
+    }
+    if (closing + 1 >= length || text[closing + 1] !== "(") {
+      search = closing + 1;
+      continue;
+    }
+    const destinationEnd = markdownLinkDestinationEnd(text, closing + 2);
     if (destinationEnd === null) {
-      const newline = text.indexOf("\n", match.index + match[0].length);
+      let newline = text.indexOf("\n", closing + 2);
+      if (newline < 0) {
+        newline = text.indexOf("\r", closing + 2);
+      }
       search = newline < 0 ? text.length : newline + 1;
       continue;
     }
-    pieces.push(text.slice(cursor, match.index), match[2]);
+    let matchStart = opening;
+    if (opening > cursor && text[opening - 1] === "!") {
+      matchStart = opening - 1;
+    }
+    pieces.push(text.slice(cursor, matchStart), text.slice(opening + 1, closing));
     cursor = destinationEnd;
     search = destinationEnd;
+  }
+  if (!pieces.length) {
+    return text;
+  }
+  pieces.push(text.slice(cursor));
+  return pieces.join("");
+}
+
+function stripMarkdownReferenceAndShortcutLinks(text) {
+  const pieces = [];
+  let cursor = 0;
+  let search = 0;
+  const length = text.length;
+  while (search < length) {
+    const opening = text.indexOf("[", search);
+    if (opening < 0) {
+      break;
+    }
+    const closing = text.indexOf("]", opening + 1);
+    if (closing < 0) {
+      break;
+    }
+    let lineBreak = text.indexOf("\n", opening + 1);
+    const carriageReturn = text.indexOf("\r", opening + 1);
+    if (
+      carriageReturn >= 0 &&
+      (lineBreak < 0 || carriageReturn < lineBreak)
+    ) {
+      lineBreak = carriageReturn;
+    }
+    if (lineBreak >= 0 && lineBreak < closing) {
+      search = lineBreak + 1;
+      if (
+        text[lineBreak] === "\r" &&
+        search < length &&
+        text[search] === "\n"
+      ) {
+        search += 1;
+      }
+      continue;
+    }
+    if (closing === opening + 1) {
+      search = closing + 1;
+      continue;
+    }
+    let matchEnd = closing + 1;
+    if (matchEnd < length && text[matchEnd] === "[") {
+      const destinationClose = text.indexOf("]", matchEnd + 1);
+      if (destinationClose >= 0) {
+        let destinationLineBreak = text.indexOf("\n", matchEnd + 1);
+        const destinationCarriage = text.indexOf("\r", matchEnd + 1);
+        if (
+          destinationCarriage >= 0 &&
+          (destinationLineBreak < 0 ||
+            destinationCarriage < destinationLineBreak)
+        ) {
+          destinationLineBreak = destinationCarriage;
+        }
+        if (
+          destinationLineBreak < 0 ||
+          destinationClose < destinationLineBreak
+        ) {
+          matchEnd = destinationClose + 1;
+        }
+      }
+    }
+    let matchStart = opening;
+    if (opening > cursor && text[opening - 1] === "!") {
+      matchStart = opening - 1;
+    }
+    pieces.push(text.slice(cursor, matchStart), text.slice(opening + 1, closing));
+    cursor = matchEnd;
+    search = matchEnd;
+  }
+  if (!pieces.length) {
+    return text;
+  }
+  pieces.push(text.slice(cursor));
+  return pieces.join("");
+}
+
+function stripHtmlRenderTags(text) {
+  const pieces = [];
+  let cursor = 0;
+  let search = 0;
+  const length = text.length;
+  while (search < length) {
+    const opening = text.indexOf("<", search);
+    if (opening < 0) {
+      break;
+    }
+    let letter = opening + 1;
+    if (letter < length && text[letter] === "/") {
+      letter += 1;
+    }
+    if (
+      letter >= length ||
+      !(
+        ("A" <= text[letter] && text[letter] <= "Z") ||
+        ("a" <= text[letter] && text[letter] <= "z")
+      )
+    ) {
+      search = opening + 1;
+      continue;
+    }
+    let end = letter + 1;
+    while (
+      end < length &&
+      text[end] !== ">" &&
+      text[end] !== "\r" &&
+      text[end] !== "\n"
+    ) {
+      end += 1;
+    }
+    if (end < length && text[end] === ">") {
+      pieces.push(text.slice(cursor, opening), " ");
+      cursor = end + 1;
+      search = cursor;
+    } else {
+      search = end;
+    }
   }
   if (!pieces.length) {
     return text;
@@ -852,7 +1153,7 @@ function renderedCodeMasked(text, formatKind) {
       : markdownCodeLineRanges(text);
   const delimiterLength = formatKind === "rst" ? 2 : null;
   const mask = lineMask(text, ranges);
-  markInlineCodeSpans(text, mask, delimiterLength);
+  markInlineCodeSpans(text, mask, delimiterLength, false);
   const pieces = [];
   for (let index = 0; index < text.length; index += 1) {
     pieces.push(
@@ -878,10 +1179,9 @@ export function renderedReadmeText(text, formatHint = null) {
   text = renderedCodeMasked(text, formatKind);
   if (formatKind !== "rst") {
     text = stripMarkdownLinkDestinations(text);
-    text = text.replace(MARKDOWN_RENDERED_REFERENCE_LINK, "$2");
-    text = text.replace(MARKDOWN_RENDERED_SHORTCUT_LINK, "$2");
+    text = stripMarkdownReferenceAndShortcutLinks(text);
   }
-  text = text.replace(HTML_RENDERED_TAG, " ");
+  text = stripHtmlRenderTags(text);
   const lines = [];
   for (let line of text.split("\n")) {
     if (formatKind === "rst") {
@@ -1006,6 +1306,20 @@ function upperBound(values, target) {
   while (low < high) {
     const middle = low + Math.floor((high - low) / 2);
     if (values[middle] <= target) {
+      low = middle + 1;
+    } else {
+      high = middle;
+    }
+  }
+  return low;
+}
+
+function lowerBound(values, target) {
+  let low = 0;
+  let high = values.length;
+  while (low < high) {
+    const middle = low + Math.floor((high - low) / 2);
+    if (values[middle] < target) {
       low = middle + 1;
     } else {
       high = middle;
@@ -1206,6 +1520,16 @@ function markdownFencedBlockRecords(text) {
     } else {
       body.push(line);
     }
+  }
+  if (fence !== null) {
+    const unclosedBody =
+      body.length && body[body.length - 1] === "" ? body.slice(0, -1) : body;
+    records.push([
+      openedAt,
+      lines.length,
+      fence[2],
+      unclosedBody.join("\n"),
+    ]);
   }
   return records;
 }
@@ -2493,9 +2817,6 @@ function decodeShellWord(raw) {
   return decodeShellWordWithPositions(raw)?.decoded ?? null;
 }
 
-const REDIRECTION_OPERATOR =
-  /^(?:[0-9]*)(?:&>>|&>|>>|>\||>&|<&|<<<|<<-|<<|<|>)(?:&?[0-9]+-?|&-)?/;
-
 function shellWordRecords(segment, depth = 0) {
   if (depth >= MAX_SHELL_DEPTH) {
     return null;
@@ -2541,34 +2862,13 @@ function shellWordRecords(segment, depth = 0) {
       index = end;
       continue;
     }
-    const redirection = REDIRECTION_OPERATOR.exec(segment.slice(index));
-    if (redirection && segment[index] !== "|" && segment[index] !== ";") {
-      index += redirection[0].length;
-      const targetStart = index;
-      while (
-        index < segment.length &&
-        (segment[index] === " " || segment[index] === "\t")
-      ) {
-        index += 1;
-      }
-      if (
-        targetStart < segment.length &&
-        segment[targetStart] !== " " &&
-        segment[targetStart] !== "\t" &&
-        index < segment.length &&
-        !" \t;&|<>()".includes(segment[index])
-      ) {
-        const [nextIndex, complete] = consumeShellArgumentChecked(
-          segment,
-          index,
-          "",
-          depth + 1,
-        );
-        if (!complete) {
-          return null;
-        }
-        index = nextIndex;
-      }
+    const redirectionEnd = skipShellRedirection(segment, index, depth + 1);
+    if (
+      redirectionEnd !== null &&
+      segment[index] !== "|" &&
+      segment[index] !== ";"
+    ) {
+      index = redirectionEnd;
       continue;
     }
     if ("|;(){}<>".includes(segment[index])) {
@@ -2595,8 +2895,16 @@ function shellWordRecords(segment, depth = 0) {
   return words;
 }
 
+function shellAssignmentParts(word) {
+  const match = /^([A-Za-z_][A-Za-z0-9_]*)(\+?=)/.exec(word);
+  if (match === null) {
+    return null;
+  }
+  return [match[1], word.slice(match[0].length), match[0].length];
+}
+
 function isShellAssignment(word) {
-  return /^[A-Za-z_][A-Za-z0-9_]*=/.test(word);
+  return shellAssignmentParts(word) !== null;
 }
 
 function commandWithoutLeadingAssignments(line, depth = 0) {
@@ -2725,6 +3033,229 @@ function isEnvSplitStringOption(word) {
   return word.startsWith("-") && word.length > 1 && word.slice(1).includes("S");
 }
 
+const SUDO_ARGUMENT_OPTIONS = new Set([
+  "-u",
+  "--user",
+  "-g",
+  "--group",
+  "-h",
+  "--host",
+  "-p",
+  "--prompt",
+  "-C",
+  "--close-from",
+  "-T",
+  "--command-timeout",
+  "-r",
+  "--role",
+  "-t",
+  "--type",
+  "-U",
+  "--other-user",
+  "-D",
+  "--chdir",
+  "-R",
+  "--chroot",
+]);
+const SUDO_FLAG_OPTIONS = new Set([
+  "-A",
+  "--askpass",
+  "-B",
+  "--bell",
+  "-E",
+  "--preserve-env",
+  "-H",
+  "--set-home",
+  "-i",
+  "--login",
+  "-K",
+  "--remove-timestamp",
+  "-k",
+  "--reset-timestamp",
+  "-n",
+  "--non-interactive",
+  "-N",
+  "--no-update",
+  "-P",
+  "--preserve-groups",
+  "-s",
+  "--shell",
+  "-V",
+  "--version",
+  "-v",
+  "--validate",
+  "--help",
+  "--background",
+  "--list",
+]);
+const ENV_ARGUMENT_OPTIONS = new Set([
+  "-u",
+  "--unset",
+  "-C",
+  "--chdir",
+  "-S",
+  "--split-string",
+  "--argv0",
+  "--default-signal",
+  "--ignore-signal",
+  "--block-signal",
+]);
+const ENV_FLAG_OPTIONS = new Set([
+  "-i",
+  "--ignore-environment",
+  "-0",
+  "--null",
+  "-v",
+  "--debug",
+  "--list-signal-handling",
+  "--help",
+  "--version",
+]);
+const TIME_ARGUMENT_OPTIONS = new Set([
+  "-f",
+  "--format",
+  "-o",
+  "--output",
+]);
+const TIME_FLAG_OPTIONS = new Set([
+  "-a",
+  "--append",
+  "-p",
+  "--portability",
+  "-v",
+  "--verbose",
+  "-q",
+  "--quiet",
+  "--help",
+  "--version",
+]);
+const TIMEOUT_ARGUMENT_OPTIONS = new Set([
+  "-k",
+  "--kill-after",
+  "-s",
+  "--signal",
+]);
+const TIMEOUT_FLAG_OPTIONS = new Set([
+  "--preserve-status",
+  "--foreground",
+  "-v",
+  "--verbose",
+]);
+const COMMAND_WRAPPER_FLAG_OPTIONS = new Set([
+  "-p",
+  "-v",
+  "-V",
+  "--help",
+  "--version",
+]);
+const EXEC_ARGUMENT_OPTIONS = new Set(["-a"]);
+const EXEC_FLAG_OPTIONS = new Set(["-c", "-l"]);
+const XARGS_ARGUMENT_OPTIONS = new Set([
+  "-a",
+  "--arg-file",
+  "-d",
+  "--delimiter",
+  "-E",
+  "-e",
+  "--eof",
+  "-I",
+  "--replace",
+  "-L",
+  "--max-lines",
+  "-n",
+  "--max-args",
+  "-P",
+  "--max-procs",
+  "-s",
+  "--max-chars",
+  "--process-slot-var",
+]);
+const XARGS_FLAG_OPTIONS = new Set([
+  "-0",
+  "--null",
+  "-i",
+  "-l",
+  "-p",
+  "--interactive",
+  "-r",
+  "--no-run-if-empty",
+  "-t",
+  "--verbose",
+  "-x",
+  "--exit",
+  "--show-limits",
+  "--help",
+  "--version",
+]);
+
+function shellWrapperNextIndex(command, words, index) {
+  let nextIndex;
+  if (command === "sudo") {
+    nextIndex = skipWrapperOptions(
+      words,
+      index,
+      SUDO_ARGUMENT_OPTIONS,
+      SUDO_FLAG_OPTIONS,
+    );
+  } else if (command === "env") {
+    nextIndex = skipWrapperOptions(
+      words,
+      index,
+      ENV_ARGUMENT_OPTIONS,
+      ENV_FLAG_OPTIONS,
+    );
+    if (
+      nextIndex !== null &&
+      words
+        .slice(index, Math.max(index, Math.min(nextIndex, words.length)))
+        .some(isEnvSplitStringOption)
+    ) {
+      return null;
+    }
+  } else if (command === "time") {
+    nextIndex = skipWrapperOptions(
+      words,
+      index,
+      TIME_ARGUMENT_OPTIONS,
+      TIME_FLAG_OPTIONS,
+    );
+  } else if (command === "timeout") {
+    nextIndex = skipWrapperOptions(
+      words,
+      index,
+      TIMEOUT_ARGUMENT_OPTIONS,
+      TIMEOUT_FLAG_OPTIONS,
+    );
+    if (nextIndex !== null && nextIndex < words.length) {
+      nextIndex += 1;
+    }
+  } else if (command === "command" || command === "nohup") {
+    nextIndex = skipWrapperOptions(
+      words,
+      index,
+      new Set(),
+      COMMAND_WRAPPER_FLAG_OPTIONS,
+    );
+  } else if (command === "exec") {
+    nextIndex = skipWrapperOptions(
+      words,
+      index,
+      EXEC_ARGUMENT_OPTIONS,
+      EXEC_FLAG_OPTIONS,
+    );
+  } else if (command === "xargs") {
+    nextIndex = skipWrapperOptions(
+      words,
+      index,
+      XARGS_ARGUMENT_OPTIONS,
+      XARGS_FLAG_OPTIONS,
+    );
+  } else {
+    return index;
+  }
+  return nextIndex;
+}
+
 function commandToken(segment, depth = 0) {
   if (depth >= MAX_SHELL_DEPTH) {
     return null;
@@ -2741,84 +3272,6 @@ function commandToken(segment, depth = 0) {
   if (index >= words.length) {
     return { command: "", start: 0, end: 0 };
   }
-  const sudoArguments = new Set([
-    "-u",
-    "--user",
-    "-g",
-    "--group",
-    "-h",
-    "--host",
-    "-p",
-    "--prompt",
-    "-C",
-    "--close-from",
-    "-T",
-    "--command-timeout",
-    "-r",
-    "--role",
-    "-t",
-    "--type",
-    "-U",
-    "--other-user",
-    "-D",
-    "--chdir",
-    "-R",
-    "--chroot",
-  ]);
-  const sudoFlags = new Set([
-    "-A",
-    "--askpass",
-    "-B",
-    "--bell",
-    "-E",
-    "--preserve-env",
-    "-H",
-    "--set-home",
-    "-i",
-    "--login",
-    "-K",
-    "--remove-timestamp",
-    "-k",
-    "--reset-timestamp",
-    "-n",
-    "--non-interactive",
-    "-N",
-    "--no-update",
-    "-P",
-    "--preserve-groups",
-    "-s",
-    "--shell",
-    "-V",
-    "--version",
-    "-v",
-    "--validate",
-    "--help",
-    "--background",
-    "--list",
-  ]);
-  const envArguments = new Set([
-    "-u",
-    "--unset",
-    "-C",
-    "--chdir",
-    "-S",
-    "--split-string",
-    "--argv0",
-    "--default-signal",
-    "--ignore-signal",
-    "--block-signal",
-  ]);
-  const envFlags = new Set([
-    "-i",
-    "--ignore-environment",
-    "-0",
-    "--null",
-    "-v",
-    "--debug",
-    "--list-signal-handling",
-    "--help",
-    "--version",
-  ]);
   const shellKeywords = new Set([
     "if",
     "then",
@@ -2834,19 +3287,11 @@ function commandToken(segment, depth = 0) {
     "esac",
     "function",
     "select",
-  ]);
-  const timeArguments = new Set(["-f", "--format", "-o", "--output"]);
-  const timeFlags = new Set([
-    "-a",
-    "--append",
-    "-p",
-    "--portability",
-    "-v",
-    "--verbose",
-    "-q",
-    "--quiet",
-    "--help",
-    "--version",
+    "eval",
+    "!",
+    "cmd",
+    "powershell",
+    "pwsh",
   ]);
   while (index < words.length) {
     const command = commandBasename(words[index]);
@@ -2856,109 +3301,14 @@ function commandToken(segment, depth = 0) {
     if (shellKeywords.has(command)) {
       return null;
     }
-    let nextIndex;
-    if (command === "sudo") {
-      nextIndex = skipWrapperOptions(
-        words,
-        index + 1,
-        sudoArguments,
-        sudoFlags,
-      );
-    } else if (command === "env") {
-      nextIndex = skipWrapperOptions(
-        words,
-        index + 1,
-        envArguments,
-        envFlags,
-      );
-      if (
-        nextIndex !== null &&
-        words
-          .slice(index + 1, Math.max(index + 1, Math.min(nextIndex, words.length)))
-          .some(isEnvSplitStringOption)
-      ) {
-        return null;
-      }
-    } else if (command === "time") {
-      nextIndex = skipWrapperOptions(
-        words,
-        index + 1,
-        timeArguments,
-        timeFlags,
-      );
-    } else if (command === "timeout") {
-      nextIndex = skipWrapperOptions(
-        words,
-        index + 1,
-        new Set(["-k", "--kill-after", "-s", "--signal"]),
-        new Set(["--preserve-status", "--foreground", "-v", "--verbose"]),
-      );
-      if (nextIndex !== null && nextIndex < words.length) {
-        nextIndex += 1;
-      }
-    } else if (command === "command" || command === "nohup") {
-      nextIndex = skipWrapperOptions(
-        words,
-        index + 1,
-        new Set(),
-        new Set(["-p", "-v", "-V", "--help", "--version"]),
-      );
-    } else if (command === "exec") {
-      nextIndex = skipWrapperOptions(
-        words,
-        index + 1,
-        new Set(["-a"]),
-        new Set(["-c", "-l"]),
-      );
-    } else if (command === "xargs") {
-      nextIndex = skipWrapperOptions(
-        words,
-        index + 1,
-        new Set([
-          "-a",
-          "--arg-file",
-          "-d",
-          "--delimiter",
-          "-E",
-          "-e",
-          "--eof",
-          "-I",
-          "--replace",
-          "-L",
-          "--max-lines",
-          "-n",
-          "--max-args",
-          "-P",
-          "--max-procs",
-          "-s",
-          "--max-chars",
-          "--process-slot-var",
-        ]),
-        new Set([
-          "-0",
-          "--null",
-          "-i",
-          "-l",
-          "-p",
-          "--interactive",
-          "-r",
-          "--no-run-if-empty",
-          "-t",
-          "--verbose",
-          "-x",
-          "--exit",
-          "--show-limits",
-          "--help",
-          "--version",
-        ]),
-      );
-    } else {
+    if (!SHELL_WRAPPER_NAMES.has(command)) {
       return {
         command,
         start: records[index].start,
         end: records[index].end,
       };
     }
+    const nextIndex = shellWrapperNextIndex(command, words, index + 1);
     if (nextIndex === null || nextIndex >= words.length) {
       return null;
     }
@@ -2990,6 +3340,901 @@ function applyTextEdits(text, edits) {
   }
   pieces.push(text.slice(cursor));
   return pieces.join("");
+}
+
+function skipShellRedirection(segment, start, depth = 0) {
+  if (depth >= MAX_SHELL_DEPTH) {
+    return null;
+  }
+  let index = start;
+  if (
+    index < segment.length &&
+    (/[0-9]/.test(segment[index]) || segment[index] === "*")
+  ) {
+    while (index < segment.length && /[0-9]/.test(segment[index])) {
+      index += 1;
+    }
+    if (index < segment.length && segment[index] === "*") {
+      index += 1;
+    }
+  }
+  const operator = REDIRECTION_OPERATORS.find((item) =>
+    segment.startsWith(item, index),
+  );
+  if (operator === undefined) {
+    return null;
+  }
+  index += operator.length;
+  while (
+    index < segment.length &&
+    (segment[index] === " " || segment[index] === "\t")
+  ) {
+    index += 1;
+  }
+  if (operator === ">&" || operator === "<&") {
+    const targetStart = index;
+    if (index < segment.length && /[0-9]/.test(segment[index])) {
+      while (index < segment.length && /[0-9]/.test(segment[index])) {
+        index += 1;
+      }
+      if (index < segment.length && segment[index] === "-") {
+        index += 1;
+      }
+    } else if (index < segment.length && segment[index] === "-") {
+      index += 1;
+    }
+    if (
+      index === targetStart ||
+      (index < segment.length &&
+        !" \t;&|<>()".includes(segment[index]))
+    ) {
+      return null;
+    }
+    return index;
+  }
+  if (
+    index >= segment.length ||
+    segment[index] === ";" ||
+    segment[index] === "&" ||
+    segment[index] === "|" ||
+    segment[index] === "<" ||
+    segment[index] === ">" ||
+    segment[index] === "(" ||
+    segment[index] === ")"
+  ) {
+    return index;
+  }
+  const [end, complete] = consumeShellArgumentChecked(
+    segment,
+    index,
+    "",
+    depth + 1,
+  );
+  return complete ? end : null;
+}
+
+function shellReadTargets(records, commandIndex) {
+  const targets = [];
+  let index = commandIndex + 1;
+  while (index < records.length) {
+    const decoded = records[index].decoded;
+    if (decoded === "--") {
+      index += 1;
+      break;
+    }
+    if (decoded === "-" || !decoded.startsWith("-")) {
+      break;
+    }
+    if (decoded.startsWith("--")) {
+      return null;
+    }
+    let offset = 1;
+    let consumesNext = false;
+    while (offset < decoded.length) {
+      const option = decoded[offset];
+      if (READ_ARGUMENT_OPTIONS.has(option)) {
+        let value;
+        if (offset + 1 < decoded.length) {
+          value = decoded.slice(offset + 1);
+        } else {
+          if (index + 1 >= records.length) {
+            return null;
+          }
+          value = records[index + 1].decoded;
+          consumesNext = true;
+        }
+        if (option === "a") {
+          if (!SHELL_IDENTIFIER.test(value)) {
+            return null;
+          }
+          targets.push(value);
+        }
+        offset = decoded.length;
+        break;
+      }
+      if (READ_FLAG_OPTIONS.has(option)) {
+        offset += 1;
+        continue;
+      }
+      return null;
+    }
+    index += consumesNext ? 2 : 1;
+  }
+  while (index < records.length) {
+    const word = records[index].decoded;
+    if (!SHELL_IDENTIFIER.test(word)) {
+      return null;
+    }
+    targets.push(word);
+    index += 1;
+  }
+  if (!targets.length) {
+    targets.push("REPLY");
+  }
+  return targets;
+}
+
+function shellHereStringOperandRanges(segment, depth = 0) {
+  if (depth >= MAX_SHELL_DEPTH) {
+    return null;
+  }
+  const ranges = [];
+  let index = 0;
+  const length = segment.length;
+  while (
+    index < length &&
+    (segment[index] === " " || segment[index] === "\t")
+  ) {
+    index += 1;
+  }
+  if (
+    index + 1 < length &&
+    (segment[index] === "$" || segment[index] === ">") &&
+    (segment[index + 1] === " " || segment[index + 1] === "\t")
+  ) {
+    index += 1;
+  }
+  while (index < length) {
+    while (
+      index < length &&
+      (segment[index] === " " || segment[index] === "\t")
+    ) {
+      index += 1;
+    }
+    if (index >= length) {
+      break;
+    }
+    if (
+      segment.startsWith("<(", index) ||
+      segment.startsWith(">(", index)
+    ) {
+      const [end, complete] = consumeShellArgumentChecked(
+        segment,
+        index,
+        "",
+        depth + 1,
+      );
+      if (!complete || end <= index) {
+        return null;
+      }
+      index = end;
+      continue;
+    }
+    const operatorStart = index;
+    let cursor = index;
+    if (cursor < length && /[0-9]/.test(segment[cursor])) {
+      while (cursor < length && /[0-9]/.test(segment[cursor])) {
+        cursor += 1;
+      }
+    }
+    if (cursor < length && segment[cursor] === "*") {
+      cursor += 1;
+    }
+    const operator = REDIRECTION_OPERATORS.find((item) =>
+      segment.startsWith(item, cursor),
+    );
+    if (operator !== undefined) {
+      if (operator === "<<<") {
+        let operandStart = cursor + operator.length;
+        while (
+          operandStart < length &&
+          (segment[operandStart] === " " || segment[operandStart] === "\t")
+        ) {
+          operandStart += 1;
+        }
+        if (
+          operandStart >= length ||
+          ";&|<>()".includes(segment[operandStart])
+        ) {
+          return null;
+        }
+        const [operandEnd, complete] = consumeShellArgumentChecked(
+          segment,
+          operandStart,
+          "",
+          depth + 1,
+        );
+        if (!complete || operandEnd <= operandStart) {
+          return null;
+        }
+        ranges.push([operandStart, operandEnd]);
+        index = operandEnd;
+        continue;
+      }
+      const redirectionEnd = skipShellRedirection(
+        segment,
+        operatorStart,
+        depth + 1,
+      );
+      if (redirectionEnd === null) {
+        return null;
+      }
+      index = redirectionEnd;
+      continue;
+    }
+    if ("|;(){}<>".includes(segment[index])) {
+      index += 1;
+      continue;
+    }
+    const [end, complete] = consumeShellArgumentChecked(
+      segment,
+      index,
+      "",
+      depth + 1,
+    );
+    if (!complete || end <= index) {
+      return null;
+    }
+    index = end;
+  }
+  return ranges;
+}
+
+function shellAssignmentRecords(text, depth = 0) {
+  const assignments = [];
+  const segments = commandSegments(text, depth + 1);
+  const groupsByOpen = new Map();
+  for (const [opened, closed] of shellGroupRecords(text, depth + 1)) {
+    groupsByOpen.set(opened, [opened, closed]);
+  }
+  let skippedUntil = -1;
+  for (const [segmentStart, segmentEnd] of segments) {
+    if (segmentStart < skippedUntil) {
+      continue;
+    }
+    const segment = text.slice(segmentStart, segmentEnd);
+    if (
+      !segment.includes("=") &&
+      !/(?<![A-Za-z0-9_])read(?![A-Za-z0-9_])/.test(segment) &&
+      !(
+        /(?<![A-Za-z0-9_])set(?![A-Za-z0-9_])/.test(segment) &&
+        segment.includes("--")
+      )
+    ) {
+      continue;
+    }
+    const assignmentsBeforeSegment = assignments.length;
+    const records = shellWordRecords(segment, depth + 1);
+    if (records === null) {
+      return null;
+    }
+    const words = records.map((record) => record.decoded);
+    const consumedAssignments = new Set();
+    let parseFailed = false;
+
+    const addAssignment = (recordIndex, nameref = false) => {
+      const { start, end, decoded } = records[recordIndex];
+      const parts = shellAssignmentParts(decoded);
+      if (parts === null) {
+        parseFailed = true;
+        return;
+      }
+      const [name, value, valueIndex] = parts;
+      consumedAssignments.add(recordIndex);
+      if (!value) {
+        return;
+      }
+      let namerefTarget = null;
+      if (nameref) {
+        if (!SHELL_IDENTIFIER.test(value)) {
+          parseFailed = true;
+          return;
+        }
+        namerefTarget = value;
+      }
+      const raw = segment.slice(start, end);
+      const [spanStart, spanEnd, replacement] = redactionSpanForWordValue(
+        raw,
+        valueIndex,
+      );
+      assignments.push({
+        name,
+        start: segmentStart + start + spanStart,
+        end: segmentStart + start + spanEnd,
+        replacement,
+        literalValue: value,
+        namerefTarget,
+      });
+    };
+
+    const collectAssignments = (startIndex) => {
+      let index = startIndex;
+      while (index < records.length && isShellAssignment(records[index].decoded)) {
+        addAssignment(index);
+        index += 1;
+      }
+      return index;
+    };
+
+    let index = collectAssignments(0);
+    const arrayGroup = groupsByOpen.get(segmentEnd);
+    if (index === records.length && records.length && arrayGroup !== undefined) {
+      const parts = shellAssignmentParts(records[records.length - 1].decoded);
+      const firstCommand = records.length
+        ? commandBasename(records[0].decoded)
+        : null;
+      const declarationPrefix =
+        records.length === 1 ||
+        (index > 0 &&
+          (SHELL_DECLARATION_COMMANDS.has(firstCommand) ||
+            firstCommand === "export"));
+      if (parts !== null && !parts[1] && declarationPrefix) {
+        const [opened, closed] = arrayGroup;
+        if (closed > opened) {
+          const literalValue = decodeShellWord(
+            text.slice(opened + 1, closed),
+          );
+          if (literalValue === null) {
+            return null;
+          }
+          assignments.push({
+            name: parts[0],
+            start: opened,
+            end: closed + 1,
+            replacement: "[REDACTED]",
+            literalValue,
+            namerefTarget: null,
+          });
+          skippedUntil = closed + 1;
+          continue;
+        }
+      }
+    }
+    while (index < words.length) {
+      if (parseFailed) {
+        return null;
+      }
+      const command = commandBasename(words[index]);
+      if (command === null) {
+        break;
+      }
+      if (SHELL_DECLARATION_COMMANDS.has(command)) {
+        let nameref = false;
+        index += 1;
+        while (index < records.length) {
+          const word = records[index].decoded;
+          if (word === "--") {
+            index += 1;
+            continue;
+          }
+          if (word.startsWith("-") || word.startsWith("+")) {
+            if (word !== "-") {
+              if (
+                command === "declare" ||
+                command === "typeset" ||
+                command === "local"
+              ) {
+                if (word.startsWith("-") && word.slice(1).includes("n")) {
+                  nameref = true;
+                } else if (
+                  word.startsWith("+") &&
+                  word.slice(1).includes("n")
+                ) {
+                  nameref = false;
+                }
+              }
+              index += 1;
+              continue;
+            }
+          }
+          if (isShellAssignment(word)) {
+            addAssignment(index, nameref);
+          }
+          index += 1;
+        }
+        break;
+      }
+      if (command === "read") {
+        const targets = shellReadTargets(records, index);
+        if (targets === null) {
+          return null;
+        }
+        const operandRanges = shellHereStringOperandRanges(
+          segment,
+          depth + 1,
+        );
+        if (operandRanges === null) {
+          return null;
+        }
+        if (
+          targets.length * Math.max(1, operandRanges.length) >
+          MAX_SHELL_ASSIGNMENTS
+        ) {
+          return null;
+        }
+        if (!operandRanges.length) {
+          for (const target of targets) {
+            assignments.push({
+              name: target,
+              start: -1,
+              end: -1,
+              replacement: "[REDACTED]",
+              literalValue: "",
+              namerefTarget: null,
+            });
+          }
+        }
+        for (const [operandStart, operandEnd] of operandRanges) {
+          const operand = segment.slice(operandStart, operandEnd);
+          const literalValue = decodeShellWord(operand);
+          if (literalValue === null) {
+            return null;
+          }
+          for (const target of targets) {
+            assignments.push({
+              name: target,
+              start: segmentStart + operandStart,
+              end: segmentStart + operandEnd,
+              replacement: "[REDACTED]",
+              literalValue,
+              namerefTarget: null,
+            });
+          }
+        }
+        break;
+      }
+      if (command === "set") {
+        let separator = null;
+        for (let candidate = index + 1; candidate < words.length; candidate += 1) {
+          if (words[candidate] === "--") {
+            separator = candidate;
+            break;
+          }
+        }
+        if (separator === null) {
+          break;
+        }
+        for (
+          let operandIndex = separator + 1;
+          operandIndex < records.length;
+          operandIndex += 1
+        ) {
+          const { start, end, decoded } = records[operandIndex];
+          assignments.push({
+            name: String(operandIndex - separator),
+            start: segmentStart + start,
+            end: segmentStart + end,
+            replacement: "[REDACTED]",
+            literalValue: decoded,
+            namerefTarget: null,
+          });
+          consumedAssignments.add(operandIndex);
+        }
+        break;
+      }
+      if (!SHELL_WRAPPER_NAMES.has(command)) {
+        break;
+      }
+      const nextIndex = shellWrapperNextIndex(
+        command,
+        words,
+        index + 1,
+      );
+      if (nextIndex === null || nextIndex >= words.length) {
+        return null;
+      }
+      index = collectAssignments(nextIndex);
+    }
+    if (parseFailed) {
+      return null;
+    }
+    if (
+      assignments.length > assignmentsBeforeSegment &&
+      records.some(
+        (record, recordIndex) =>
+          isShellAssignment(record.decoded) &&
+          !consumedAssignments.has(recordIndex),
+      )
+    ) {
+      return null;
+    }
+  }
+  return assignments;
+}
+
+function shellVariableTextDigest(text) {
+  let first = 2_166_136_261;
+  let second = 2_654_435_761;
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    first ^= code;
+    first = Math.imul(first, 16_777_619);
+    second ^= code + index;
+    second = Math.imul(second ^ (second >>> 13), 0x5bd1e995);
+  }
+  return (
+    (first >>> 0).toString(16).padStart(8, "0") +
+    (second >>> 0).toString(16).padStart(8, "0")
+  );
+}
+
+function opensslEnvVariableReferences(text) {
+  const references = [];
+  OPENSSL_ENV_VARIABLE_REFERENCE.lastIndex = 0;
+  let match = OPENSSL_ENV_VARIABLE_REFERENCE.exec(text);
+  while (match !== null) {
+    references.push([
+      match.index + 4,
+      match.index + match[0].length,
+      match[1],
+    ]);
+    match = OPENSSL_ENV_VARIABLE_REFERENCE.exec(text);
+  }
+  return references;
+}
+
+function probeShellVariableSentinel(text, textDigest, reserved, markerIndex) {
+  for (let attempt = 0; attempt < SHELL_VARIABLE_PROBE_ATTEMPTS; attempt += 1) {
+    const candidate =
+      `${SHELL_VARIABLE_PROBE_PREFIX}_${textDigest}_` +
+      `${markerIndex}_${attempt}`;
+    if (!text.includes(candidate) && !reserved.has(candidate)) {
+      reserved.add(candidate);
+      return candidate;
+    }
+  }
+  return null;
+}
+
+function shellIdentifierStart(character) {
+  return (
+    character === "_" ||
+    ("A" <= character && character <= "Z") ||
+    ("a" <= character && character <= "z")
+  );
+}
+
+function shellIdentifierContinue(character) {
+  return (
+    shellIdentifierStart(character) ||
+    ("0" <= character && character <= "9")
+  );
+}
+
+function shellVariableReferences(text) {
+  const references = [];
+  const bracePositions = [];
+  for (let index = 0; index < text.length; index += 1) {
+    if (text[index] === "}") {
+      bracePositions.push(index);
+    }
+  }
+  const length = text.length;
+  let index = 0;
+  while (index < length) {
+    if (text[index] !== "$") {
+      index += 1;
+      continue;
+    }
+    const start = index;
+    if (index + 1 < length && text[index + 1] === "{") {
+      if (index + 2 < length && text[index + 2] === "!") {
+        const nameStart = index + 3;
+        let cursor = nameStart;
+        if (cursor < length && /[0-9]/.test(text[cursor])) {
+          while (cursor < length && /[0-9]/.test(text[cursor])) {
+            cursor += 1;
+          }
+          if (cursor < length) {
+            const braceIndex = lowerBound(bracePositions, cursor);
+            if (braceIndex < bracePositions.length) {
+              const close = bracePositions[braceIndex];
+              references.push([
+                start,
+                close + 1,
+                text.slice(nameStart, cursor),
+                true,
+              ]);
+              index = cursor;
+              continue;
+            }
+          }
+        }
+        if (cursor < length && shellIdentifierStart(text[cursor])) {
+          cursor += 1;
+          while (cursor < length && shellIdentifierContinue(text[cursor])) {
+            cursor += 1;
+          }
+          if (cursor < length) {
+            const braceIndex = lowerBound(bracePositions, cursor);
+            if (braceIndex < bracePositions.length) {
+              const close = bracePositions[braceIndex];
+              references.push([
+                start,
+                close + 1,
+                text.slice(nameStart, cursor),
+                true,
+              ]);
+              index = cursor;
+              continue;
+            }
+          }
+        }
+      }
+      const nameStart = index + 2;
+      let cursor = nameStart;
+      if (cursor < length && /[0-9]/.test(text[cursor])) {
+        while (cursor < length && /[0-9]/.test(text[cursor])) {
+          cursor += 1;
+        }
+        if (cursor < length) {
+          const braceIndex = lowerBound(bracePositions, cursor);
+          if (braceIndex < bracePositions.length) {
+            const close = bracePositions[braceIndex];
+            references.push([
+              start,
+              close + 1,
+              text.slice(nameStart, cursor),
+              false,
+            ]);
+            index = cursor;
+            continue;
+          }
+        }
+      }
+      if (cursor < length && shellIdentifierStart(text[cursor])) {
+        cursor += 1;
+        while (cursor < length && shellIdentifierContinue(text[cursor])) {
+          cursor += 1;
+        }
+        if (cursor < length) {
+          const braceIndex = lowerBound(bracePositions, cursor);
+          if (braceIndex < bracePositions.length) {
+            const close = bracePositions[braceIndex];
+            references.push([
+              start,
+              close + 1,
+              text.slice(nameStart, cursor),
+              false,
+            ]);
+            index = cursor;
+            continue;
+          }
+        }
+      }
+      index = start + 1;
+      continue;
+    }
+    let cursor = index + 1;
+    if (cursor < length && /[0-9]/.test(text[cursor])) {
+      cursor += 1;
+      references.push([
+        start,
+        cursor,
+        text.slice(index + 1, cursor),
+        false,
+      ]);
+      index = cursor;
+      continue;
+    }
+    if (cursor < length && shellIdentifierStart(text[cursor])) {
+      cursor += 1;
+      while (cursor < length && shellIdentifierContinue(text[cursor])) {
+        cursor += 1;
+      }
+      references.push([
+        start,
+        cursor,
+        text.slice(index + 1, cursor),
+        false,
+      ]);
+      index = cursor;
+      continue;
+    }
+    index = start + 1;
+  }
+  return references;
+}
+
+function redactShellVariableAssignments(text, depth = 0) {
+  const assignments = shellAssignmentRecords(text, depth + 1);
+  if (assignments === null) {
+    return "[REDACTED]";
+  }
+  if (!assignments.length) {
+    return text;
+  }
+  const names = [...new Set(assignments.map((item) => item.name))].sort();
+  if (names.length > 128) {
+    return "[REDACTED]";
+  }
+  const reserved = new Set();
+  const textDigest = shellVariableTextDigest(text);
+  const assignmentRanges = assignments
+    .filter((assignment) => assignment.start >= 0)
+    .map((assignment) => [assignment.start, assignment.end])
+    .sort((left, right) => left[0] - right[0] || left[1] - right[1]);
+  const assignmentStarts = assignmentRanges.map(([start]) => start);
+  const nameSet = new Set(names);
+  const referencesByName = new Map();
+  const indirectReferenceNames = new Set();
+  for (const [
+    referenceStart,
+    referenceEnd,
+    sourceName,
+    isIndirect,
+  ] of shellVariableReferences(text)) {
+    if (isIndirect) {
+      indirectReferenceNames.add(sourceName);
+    }
+    if (nameSet.has(sourceName)) {
+      if (!referencesByName.has(sourceName)) {
+        referencesByName.set(sourceName, []);
+      }
+      referencesByName.get(sourceName).push([
+        referenceStart,
+        referenceEnd,
+      ]);
+    }
+  }
+  const foldedNameLookup = new Map();
+  for (const name of names) {
+    const folded = name.toLowerCase();
+    if (!foldedNameLookup.has(folded)) {
+      foldedNameLookup.set(folded, []);
+    }
+    foldedNameLookup.get(folded).push(name);
+  }
+  const envReferencesByName = new Map();
+  for (const [referenceStart, referenceEnd, sourceName] of
+    opensslEnvVariableReferences(text)) {
+    for (const name of foldedNameLookup.get(sourceName.toLowerCase()) ?? []) {
+      if (!envReferencesByName.has(name)) {
+        envReferencesByName.set(name, []);
+      }
+      envReferencesByName.get(name).push([referenceStart, referenceEnd]);
+    }
+  }
+  const referenceSentinels = [];
+  const insideAssignment = (position) => {
+    const index = upperBound(assignmentStarts, position) - 1;
+    return index >= 0 && position < assignmentRanges[index][1];
+  };
+  const probeEdits = [];
+  for (const name of names) {
+    for (const [referenceStart, referenceEnd] of
+      referencesByName.get(name) ?? []) {
+      if (insideAssignment(referenceStart)) {
+        continue;
+      }
+      if (referenceSentinels.length >= MAX_SHELL_VARIABLE_REFERENCES) {
+        return "[REDACTED]";
+      }
+      const sentinel = probeShellVariableSentinel(
+        text,
+        textDigest,
+        reserved,
+        referenceSentinels.length,
+      );
+      if (sentinel === null) {
+        return "[REDACTED]";
+      }
+      probeEdits.push([referenceStart, referenceEnd, `$${sentinel}`]);
+      referenceSentinels.push([name, sentinel]);
+    }
+    for (const [referenceStart, referenceEnd] of
+      envReferencesByName.get(name) ?? []) {
+      if (insideAssignment(referenceStart)) {
+        continue;
+      }
+      if (referenceSentinels.length >= MAX_SHELL_VARIABLE_REFERENCES) {
+        return "[REDACTED]";
+      }
+      const sentinel = probeShellVariableSentinel(
+        text,
+        textDigest,
+        reserved,
+        referenceSentinels.length,
+      );
+      if (sentinel === null) {
+        return "[REDACTED]";
+      }
+      probeEdits.push([referenceStart, referenceEnd, sentinel]);
+      referenceSentinels.push([name, sentinel]);
+    }
+  }
+  const transformed = applyTextEdits(text, probeEdits);
+  if (transformed === null) {
+    return "[REDACTED]";
+  }
+  const probed = redactCommandCredentialsCore(transformed, depth + 1);
+  const sensitiveNames =
+    probed === "[REDACTED]"
+      ? new Set(names)
+      : new Set(
+          referenceSentinels
+            .filter(([, sentinel]) => !probed.includes(sentinel))
+            .map(([name]) => name),
+        );
+  const relatedVariables = new Map();
+  const relate = (left, right) => {
+    if (!relatedVariables.has(left)) {
+      relatedVariables.set(left, new Set());
+    }
+    if (!relatedVariables.has(right)) {
+      relatedVariables.set(right, new Set());
+    }
+    relatedVariables.get(left).add(right);
+    relatedVariables.get(right).add(left);
+  };
+  for (const assignment of assignments) {
+    const assignedValue =
+      assignment.start >= 0
+        ? text.slice(assignment.start, assignment.end)
+        : "";
+    const references = shellVariableReferences(assignedValue);
+    if (SECRET_NAME_ONLY.test(assignment.name)) {
+      sensitiveNames.add(assignment.name);
+      for (const [, , sourceName] of references) {
+        sensitiveNames.add(sourceName);
+      }
+      for (const [, , sourceName] of
+        opensslEnvVariableReferences(assignedValue)) {
+        sensitiveNames.add(sourceName);
+      }
+    }
+    for (const [, , sourceName] of references) {
+      relate(sourceName, assignment.name);
+    }
+    if (
+      indirectReferenceNames.has(assignment.name) &&
+      SHELL_IDENTIFIER.test(assignment.literalValue)
+    ) {
+      relate(assignment.literalValue, assignment.name);
+    }
+    if (assignment.namerefTarget !== null) {
+      relate(assignment.namerefTarget, assignment.name);
+    }
+    for (const [, , sourceName] of
+      opensslEnvVariableReferences(assignedValue)) {
+      relate(sourceName, assignment.name);
+    }
+  }
+  const pending = [...sensitiveNames];
+  while (pending.length) {
+    const variableName = pending.pop();
+    for (const relatedName of relatedVariables.get(variableName) ?? []) {
+      if (!sensitiveNames.has(relatedName)) {
+        sensitiveNames.add(relatedName);
+        pending.push(relatedName);
+      }
+    }
+  }
+  const editsByRange = new Map();
+  for (const assignment of assignments) {
+    if (!sensitiveNames.has(assignment.name)) {
+      continue;
+    }
+    if (assignment.start < 0) {
+      return "[REDACTED]";
+    }
+    editsByRange.set(
+      `${assignment.start}:${assignment.end}`,
+      [assignment.start, assignment.end, assignment.replacement],
+    );
+  }
+  const redacted = applyTextEdits(text, [...editsByRange.values()]);
+  return redacted === null ? "[REDACTED]" : redacted;
 }
 
 function redactOptionWordValues(
@@ -3680,12 +4925,11 @@ function redactDecodedSensitiveAssignments(segment, depth = 0) {
   }
   const edits = [];
   for (const { start, end, decoded } of records) {
-    if (!decoded.includes("=")) {
+    const parts = shellAssignmentParts(decoded);
+    if (parts === null) {
       continue;
     }
-    const pivot = decoded.indexOf("=");
-    const name = decoded.slice(0, pivot);
-    const value = decoded.slice(pivot + 1);
+    const [name, value, valueIndex] = parts;
     if (
       !value ||
       !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ||
@@ -3696,7 +4940,7 @@ function redactDecodedSensitiveAssignments(segment, depth = 0) {
     const raw = segment.slice(start, end);
     const [spanStart, spanEnd, replacement] = redactionSpanForWordValue(
       raw,
-      name.length + 1,
+      valueIndex,
     );
     edits.push([start + spanStart, start + spanEnd, replacement]);
   }
@@ -3704,6 +4948,81 @@ function redactDecodedSensitiveAssignments(segment, depth = 0) {
     return segment;
   }
   return applyTextEdits(segment, edits);
+}
+
+function redactDecodedSuffix(segment, start, end, decodedIndex) {
+  const raw = segment.slice(start, end);
+  const parsed = decodeShellWordWithPositions(raw);
+  if (parsed === null) {
+    return null;
+  }
+  const { decoded, starts } = parsed;
+  if (
+    decodedIndex <= 0 ||
+    decodedIndex >= decoded.length ||
+    !starts.length
+  ) {
+    return null;
+  }
+  const rawStart = starts[decodedIndex];
+  let rawEnd = starts[starts.length - 1] + 1;
+  if (
+    rawEnd < raw.length &&
+    starts[starts.length - 1] < raw.length &&
+    raw[starts[starts.length - 1]] === "\\"
+  ) {
+    rawEnd += 1;
+  }
+  if (rawStart < 0 || rawEnd > raw.length || rawEnd <= rawStart) {
+    return null;
+  }
+  return [start + rawStart, start + rawEnd, "[REDACTED]"];
+}
+
+function redactOpensslPasswordOptions(commandText, depth = 0) {
+  const records = shellWordRecords(commandText, depth);
+  if (records === null) {
+    return null;
+  }
+  const options = ["-passout", "-passin", "-pass", "-k", "-K"];
+  const edits = [];
+  const consumed = new Set();
+  for (let index = 1; index < records.length; index += 1) {
+    if (consumed.has(index)) {
+      continue;
+    }
+    const { start, end, decoded } = records[index];
+    if (decoded === "--") {
+      break;
+    }
+    for (const option of options) {
+      if (decoded === option) {
+        if (index + 1 < records.length) {
+          edits.push([
+            records[index + 1].start,
+            records[index + 1].end,
+            "[REDACTED]",
+          ]);
+          consumed.add(index + 1);
+        }
+        break;
+      }
+      if (decoded.startsWith(`${option}=`)) {
+        const edit = redactDecodedSuffix(
+          commandText,
+          start,
+          end,
+          option.length + 1,
+        );
+        if (edit === null) {
+          return null;
+        }
+        edits.push(edit);
+        break;
+      }
+    }
+  }
+  return applyTextEdits(commandText, edits);
 }
 
 function redactCommandSegment(segment, depth = 0) {
@@ -3949,7 +5268,16 @@ function redactCommandSegment(segment, depth = 0) {
       ? wholeSegmentRedaction(segment)
       : prefix + redacted;
   }
-  const pythonModule = /^python(?:\d+(?:\.\d+)*)?$/.test(command)
+  if (command === "openssl") {
+    const redacted = redactOpensslPasswordOptions(
+      genericRedacted,
+      depth + 1,
+    );
+    return redacted === null
+      ? wholeSegmentRedaction(segment)
+      : prefix + redacted;
+  }
+  const pythonModule = PYTHON_COMMAND_NAME.test(command)
     ? pythonModuleName(commandText, depth + 1)
     : null;
   if (command === "alias") {
@@ -4585,7 +5913,7 @@ function redactDecodedUrlCredentialsSegments(text, depth = 0) {
   return pieces.join("");
 }
 
-function redactCommandCredentials(text, depth = 0) {
+function redactCommandCredentialsCore(text, depth = 0) {
   if (depth >= MAX_SHELL_DEPTH) {
     return "[REDACTED]";
   }
@@ -4706,6 +6034,17 @@ function redactCommandCredentials(text, depth = 0) {
   }
   pieces.push(text.slice(cursor));
   return pieces.join("");
+}
+
+function redactCommandCredentials(text, depth = 0) {
+  if (depth >= MAX_SHELL_DEPTH) {
+    return "[REDACTED]";
+  }
+  const redacted = redactShellVariableAssignments(text, depth);
+  if (redacted === "[REDACTED]") {
+    return redacted;
+  }
+  return redactCommandCredentialsCore(redacted, depth);
 }
 
 export function sanitizeEvidence(text, limit = 180) {
@@ -4975,10 +6314,62 @@ function quotedSourceEnd(
   return text.length;
 }
 
-function javascriptRegexLiteralEnd(text, index) {
+function rustRawStringEnd(text, index) {
+  let cursor = index;
+  if (cursor < text.length && text[cursor] === "b") {
+    cursor += 1;
+  }
+  if (cursor >= text.length || text[cursor] !== "r") {
+    return null;
+  }
+  cursor += 1;
+  let hashes = 0;
+  while (cursor < text.length && text[cursor] === "#") {
+    hashes += 1;
+    cursor += 1;
+  }
+  if (cursor >= text.length || text[cursor] !== '"') {
+    return null;
+  }
+  const closing = `"${"#".repeat(hashes)}`;
+  const end = text.indexOf(closing, cursor + 1);
+  return end < 0 ? text.length : end + closing.length;
+}
+
+function cppRawStringEnd(text, index) {
+  if (!text.startsWith('R"', index)) {
+    return null;
+  }
+  const delimiterStart = index + 2;
+  const delimiterEnd = text.indexOf(
+    "(",
+    delimiterStart,
+  );
+  if (
+    delimiterEnd < 0 ||
+    delimiterEnd >= Math.min(text.length, delimiterStart + 17)
+  ) {
+    return null;
+  }
+  const delimiter = text.slice(delimiterStart, delimiterEnd);
+  if (/[ \t\r\n\\()]/.test(delimiter)) {
+    return null;
+  }
+  const closing = `)${delimiter}"`;
+  const end = text.indexOf(closing, delimiterEnd + 1);
+  return end < 0 ? text.length : end + closing.length;
+}
+
+function javascriptRegexLiteralEnd(text, index, budget = null) {
   let cursor = index + 1;
   let inCharacterClass = false;
   while (cursor < text.length) {
+    if (budget !== null) {
+      if (budget[0] <= 0) {
+        return null;
+      }
+      budget[0] -= 1;
+    }
     const character = text[cursor];
     if (character === "\n" || character === "\r") {
       return null;
@@ -5016,72 +6407,347 @@ function javascriptRegexLiteralEnd(text, index) {
   return null;
 }
 
-function inspectTestSource(path, content) {
-  const text = String(content);
-  const extension = path.slice(path.lastIndexOf(".")).toLowerCase();
-  const chars = text.split("");
-  const phpDocBlocks = [];
-  if (extension === ".py") {
-    let cursor = 0;
+function heredocDelimiterWord(text, index, shell) {
+  let cursor = index;
+  if (cursor >= text.length || text[cursor] === "\r" || text[cursor] === "\n") {
+    return null;
+  }
+  if (shell && text[cursor] === "\\") {
+    cursor += 1;
+    if (cursor >= text.length) {
+      return null;
+    }
+  }
+  const character = text[cursor];
+  if (character === "'" || character === '"') {
+    const quote = character;
+    cursor += 1;
+    const pieces = [];
     while (cursor < text.length) {
-      if (text.startsWith('"""', cursor) || text.startsWith("'''", cursor)) {
-        const quote = text.slice(cursor, cursor + 3);
-        const closing = text.indexOf(quote, cursor + 3);
-        const end = closing < 0 ? text.length : closing + 3;
-        maskSourceRange(chars, cursor, end);
-        cursor = end;
+      const current = text[cursor];
+      if (current === "\r" || current === "\n") {
+        return null;
+      }
+      if (current === "\\" && quote === '"') {
+        if (
+          cursor + 1 >= text.length ||
+          text[cursor + 1] === "\r" ||
+          text[cursor + 1] === "\n"
+        ) {
+          return null;
+        }
+        pieces.push(text[cursor + 1]);
+        cursor += 2;
         continue;
       }
-      if (text[cursor] === "'" || text[cursor] === '"') {
-        const end = quotedSourceEnd(
-          text,
-          cursor,
-          text[cursor],
-          "\\",
-          false,
-          false,
-        );
-        maskSourceRange(chars, cursor, end);
-        cursor = end;
-        continue;
+      if (current === quote) {
+        const delimiter = pieces.join("");
+        return delimiter ? [cursor + 1, delimiter] : null;
       }
-      if (text[cursor] === "#") {
-        const newline = text.indexOf("\n", cursor + 1);
-        const end = newline < 0 ? text.length : newline;
-        maskSourceRange(chars, cursor, end);
-        cursor = end;
-        continue;
-      }
+      pieces.push(current);
       cursor += 1;
     }
-    return { visible: chars.join(""), phpDocBlocks };
+    return null;
   }
+  if (
+    character !== "_" &&
+    !/[A-Z]/.test(character) &&
+    !(shell && /[a-z]/.test(character))
+  ) {
+    return null;
+  }
+  cursor += 1;
+  while (
+    cursor < text.length &&
+    (text[cursor] === "_" || /[A-Za-z0-9]/.test(text[cursor]))
+  ) {
+    cursor += 1;
+  }
+  return [cursor, text.slice(index, cursor)];
+}
 
-  const javascript =
-    extension === ".js" ||
-    extension === ".jsx" ||
-    extension === ".mjs" ||
-    extension === ".ts" ||
-    extension === ".tsx";
-  const shell = extension === ".sh" || extension === ".bats";
-  const powershell = extension === ".ps1";
-  const php = extension === ".php";
-  const backtick = javascript || php || extension === ".go";
-  const lineComments = shell
+function heredocOpener(text, index, style) {
+  let cursor;
+  if (style === "php") {
+    if (!text.startsWith("<<<", index)) {
+      return null;
+    }
+    cursor = index + 3;
+    while (cursor < text.length && " \t".includes(text[cursor])) {
+      cursor += 1;
+    }
+    const parsed = heredocDelimiterWord(text, cursor, false);
+    return parsed ? [parsed[0], parsed[1], "indent"] : null;
+  }
+  if (!text.startsWith("<<", index) || text.startsWith("<<<", index)) {
+    return null;
+  }
+  cursor = index + 2;
+  let mode = "exact";
+  if (style === "shell") {
+    if (text[cursor] === "-") {
+      mode = "tabs";
+      cursor += 1;
+    }
+    while (cursor < text.length && " \t".includes(text[cursor])) {
+      cursor += 1;
+    }
+    const parsed = heredocDelimiterWord(text, cursor, true);
+    return parsed ? [parsed[0], parsed[1], mode] : null;
+  }
+  if (text[cursor] === "-" || text[cursor] === "~") {
+    mode = "indent";
+    cursor += 1;
+  }
+  if (
+    cursor < text.length &&
+    text[cursor] !== "'" &&
+    text[cursor] !== '"' &&
+    text[cursor] !== "_" &&
+    !/[A-Z]/.test(text[cursor])
+  ) {
+    return null;
+  }
+  const parsed = heredocDelimiterWord(text, cursor, false);
+  return parsed ? [parsed[0], parsed[1], mode] : null;
+}
+
+function heredocBodyEnd(content, start, delimiter, mode, php = false) {
+  let cursor = start;
+  const length = content.length;
+  while (cursor <= length) {
+    const lineEnd = content.indexOf("\n", cursor);
+    const nextCursor = lineEnd < 0 ? length : lineEnd + 1;
+    let raw = content.slice(cursor, lineEnd < 0 ? length : lineEnd);
+    if (raw.endsWith("\r")) {
+      raw = raw.slice(0, -1);
+    }
+    let matches;
+    if (php) {
+      const candidate = raw.replace(/^[ \t]+/, "");
+      matches =
+        candidate.startsWith(delimiter) &&
+        (candidate.length === delimiter.length ||
+          !/[A-Za-z0-9_]/.test(candidate[delimiter.length]));
+    } else if (mode === "indent") {
+      matches = raw.replace(/^[ \t]+/, "") === delimiter;
+    } else if (mode === "tabs") {
+      matches = raw.replace(/^\t+/, "") === delimiter;
+    } else {
+      matches = raw === delimiter;
+    }
+    if (matches) {
+      return [cursor, nextCursor, true];
+    }
+    if (lineEnd < 0) {
+      break;
+    }
+    cursor = nextCursor;
+  }
+  return [length, length, false];
+}
+
+function maskShellHeredocBodies(text) {
+  if (!text.includes("<<")) {
+    return text;
+  }
+  const chars = text.split("");
+  const pending = [];
+  let cursor = 0;
+  let quote = "";
+  while (cursor < text.length) {
+    const character = text[cursor];
+    if (quote) {
+      if (character === "\\" && quote === '"') {
+        cursor += 2;
+        continue;
+      }
+      if (character === quote) {
+        quote = "";
+      }
+      cursor += 1;
+      continue;
+    }
+    if (character === "'" || character === '"') {
+      quote = character;
+      cursor += 1;
+      continue;
+    }
+    if (
+      character === "#" &&
+      (cursor === 0 || /\s/.test(text[cursor - 1]))
+    ) {
+      const newline = text.indexOf("\n", cursor);
+      if (newline < 0) {
+        break;
+      }
+      cursor = newline;
+      continue;
+    }
+    if (character === "<") {
+      const opener = heredocOpener(text, cursor, "shell");
+      if (opener !== null) {
+        pending.push([opener[1], opener[2]]);
+        cursor = opener[0];
+        continue;
+      }
+    }
+    if (character === "\n" && pending.length) {
+      let bodyCursor = cursor + 1;
+      for (const [delimiter, mode] of pending) {
+        const [bodyEnd, nextCursor, closed] = heredocBodyEnd(
+          text,
+          bodyCursor,
+          delimiter,
+          mode,
+        );
+        if (bodyEnd > bodyCursor) {
+          maskSourceRange(chars, bodyCursor, bodyEnd);
+        }
+        bodyCursor = nextCursor;
+        if (!closed) {
+          break;
+        }
+      }
+      pending.length = 0;
+      cursor = bodyCursor;
+      continue;
+    }
+    cursor += 1;
+  }
+  return chars.join("");
+}
+
+function pythonSourceWithoutCommentsAndStrings(text) {
+  let cursor = 0;
+  const pieces = [];
+  while (cursor < text.length) {
+    if (text.startsWith('"""', cursor) || text.startsWith("'''", cursor)) {
+      const quote = text.slice(cursor, cursor + 3);
+      let search = cursor + 3;
+      let closing = -1;
+      while (search < text.length) {
+        const found = text.indexOf(quote, search);
+        if (found < 0) {
+          break;
+        }
+        let slashCount = 0;
+        let back = found - 1;
+        while (back >= cursor && text[back] === "\\") {
+          slashCount += 1;
+          back -= 1;
+        }
+        if (slashCount % 2 === 0) {
+          closing = found;
+          break;
+        }
+        search = found + 1;
+      }
+      const end = closing < 0 ? text.length : closing + 3;
+      pieces.push(text.slice(cursor, cursor + 3));
+      pieces.push(text.slice(cursor + 3, end).replace(/[^\r\n]/g, " "));
+      cursor = end;
+      continue;
+    }
+    if (text[cursor] === "'" || text[cursor] === '"') {
+      const end = quotedSourceEnd(
+        text,
+        cursor,
+        text[cursor],
+        "\\",
+        false,
+        false,
+      );
+      let masked = text.slice(cursor, end);
+      if (end > cursor + 1) {
+        masked = `${masked[0]}${masked.slice(1, -1).replace(/[^\r\n]/g, " ")}${masked.endsWith(text[cursor]) ? text[cursor] : ""}`;
+      }
+      pieces.push(masked);
+      cursor = end;
+      continue;
+    }
+    if (text[cursor] === "#") {
+      const newline = text.indexOf("\n", cursor + 1);
+      const end = newline < 0 ? text.length : newline;
+      pieces.push(text.slice(cursor, end).replace(/[^\r\n]/g, " "));
+      cursor = end;
+      continue;
+    }
+    pieces.push(text[cursor]);
+    cursor += 1;
+  }
+  return pieces.join("");
+}
+
+function sourceWithoutCommentsAndStrings(path, content, phpDocBlocks = null) {
+  const text = String(content);
+  const extensionPivot = path.lastIndexOf(".");
+  const extension = (
+    extensionPivot >= 0 ? path.slice(extensionPivot) : ""
+  ).toLowerCase();
+  if (extension === ".py") {
+    return pythonSourceWithoutCommentsAndStrings(text);
+  }
+  const shellSource = extension === ".bats" || extension === ".sh";
+  const rubySource = extension === ".rb";
+  const powershellSource = extension === ".ps1";
+  const phpSource = extension === ".php";
+  const rustSource = extension === ".rs";
+  const nestedBlockComments =
+    rustSource ||
+    extension === ".kt" ||
+    extension === ".kts" ||
+    extension === ".swift";
+  const cppSource =
+    extension === ".c" || extension === ".cc" || extension === ".cpp";
+  const csharpSource = extension === ".cs";
+  const goSource = extension === ".go";
+  const javascriptSource = new Set([
+    ".cjs",
+    ".js",
+    ".jsx",
+    ".mjs",
+    ".ts",
+    ".tsx",
+  ]).has(extension);
+  const lineComments = shellSource || rubySource || powershellSource
     ? ["#"]
-    : php
+    : phpSource
       ? ["//", "#"]
-      : powershell
-        ? ["#"]
-        : extension === ".rb"
-          ? ["#"]
-          : ["//"];
-  const blockComments = powershell
+      : ["//"];
+  const blockComments = powershellSource
     ? [["<#", "#>"]]
-    : php || (!shell && extension !== ".rb")
+    : phpSource || (!shellSource && !rubySource)
       ? [["/*", "*/"]]
       : [];
-  const regexPrefixKeywords = new Set([
+  const tripleQuoted =
+    extension === ".java" ||
+    extension === ".kt" ||
+    extension === ".kts" ||
+    extension === ".swift" ||
+    csharpSource;
+  const backtickSource = javascriptSource || goSource || phpSource;
+  const pieces = [];
+  const length = text.length;
+  const javascriptRegexBudget = [Math.max(1024, length * 4)];
+  let regexAllowed = true;
+  let pendingControlParen = false;
+  const parenRegexStack = [];
+  const braceRegexStack = [];
+  let pendingBlockStatement = false;
+  let pendingDeclarationBlock = false;
+  let statementStart = true;
+  let declarationContext = true;
+  const pendingHeredocs = [];
+  const controlParenKeywords = new Set([
+    "catch",
+    "for",
+    "if",
+    "switch",
+    "while",
+    "with",
+  ]);
+  const javascriptRegexPrefixKeywords = new Set([
     "await",
     "case",
     "delete",
@@ -5095,148 +6761,704 @@ function inspectTestSource(path, content) {
     "void",
     "yield",
   ]);
-  const controlParenKeywords = new Set([
-    "catch",
-    "for",
-    "if",
-    "switch",
-    "while",
-    "with",
-  ]);
-  let regexAllowed = true;
-  let pendingControlParen = false;
-  const parenRegexStack = [];
+  const rustCharacterLiteral =
+    /'(?:\\(?:x[0-9A-Fa-f]{2}|u\{[0-9A-Fa-f_]+\}|.)|[^'\\\r\n])'/y;
   let cursor = 0;
-  while (cursor < text.length) {
-    const lineMarker = lineComments.find((marker) =>
-      text.startsWith(marker, cursor),
-    );
-    if (lineMarker !== undefined) {
-      const newline = text.indexOf("\n", cursor + lineMarker.length);
-      const end = newline < 0 ? text.length : newline;
-      maskSourceRange(chars, cursor, end);
-      cursor = end;
-      continue;
-    }
-    const blockMarker = blockComments.find(([opening]) =>
-      text.startsWith(opening, cursor),
-    );
-    if (blockMarker !== undefined) {
-      const [opening, closing] = blockMarker;
-      const found = text.indexOf(closing, cursor + opening.length);
-      const end = found < 0 ? text.length : found + closing.length;
-      if (php && text.startsWith("/**", cursor)) {
-        phpDocBlocks.push([cursor, end]);
+  while (cursor < length) {
+    if (pendingHeredocs.length && text[cursor] === "\n") {
+      pieces.push("\n");
+      cursor += 1;
+      for (const [delimiter, mode, isPhp] of pendingHeredocs) {
+        const [bodyEnd, nextCursor, closed] = heredocBodyEnd(
+          text,
+          cursor,
+          delimiter,
+          mode,
+          isPhp,
+        );
+        if (bodyEnd > cursor) {
+          pieces.push(
+            text.slice(cursor, bodyEnd).replace(/[^\r\n]/g, " "),
+          );
+        }
+        if (closed) {
+          pieces.push(text.slice(bodyEnd, nextCursor));
+        }
+        cursor = nextCursor;
+        if (!closed) {
+          return pieces.join("");
+        }
       }
-      maskSourceRange(chars, cursor, end);
-      cursor = end;
+      pendingHeredocs.length = 0;
       continue;
     }
-    if (javascript && text[cursor] === "/" && regexAllowed) {
-      const end = javascriptRegexLiteralEnd(text, cursor);
-      if (end !== null) {
-        maskSourceRange(chars, cursor, end);
-        cursor = end;
-        regexAllowed = false;
+    if (
+      (shellSource || rubySource || phpSource) &&
+      text[cursor] === "<"
+    ) {
+      const style = shellSource ? "shell" : rubySource ? "ruby" : "php";
+      const opener = heredocOpener(text, cursor, style);
+      if (opener !== null) {
+        pendingHeredocs.push([opener[1], opener[2], phpSource]);
+        pieces.push(text.slice(cursor, opener[0]));
+        cursor = opener[0];
         continue;
       }
     }
-    if (backtick && text[cursor] === "`") {
+    if (
+      rubySource &&
+      (cursor === 0 || text[cursor - 1] === "\n") &&
+      text.startsWith("=begin", cursor) &&
+      (cursor + 6 === length || /\s/.test(text[cursor + 6]))
+    ) {
+      const closing = /^=end(?:[ \t].*)?(?:\r?\n|$)/m.exec(
+        text.slice(cursor + 6),
+      );
+      const end = closing
+        ? cursor + 6 + closing.index + closing[0].length
+        : length;
+      pieces.push(text.slice(cursor, end).replace(/[^\r\n]/g, " "));
+      cursor = end;
+      continue;
+    }
+    const lineComment = lineComments.find((marker) =>
+      text.startsWith(marker, cursor),
+    );
+    if (lineComment !== undefined) {
+      const newline = text.indexOf("\n", cursor + lineComment.length);
+      const end = newline < 0 ? length : newline;
+      pieces.push(text.slice(cursor, end).replace(/[^\r\n]/g, " "));
+      cursor = end;
+      continue;
+    }
+    const blockComment = blockComments.find(([opening]) =>
+      text.startsWith(opening, cursor),
+    );
+    if (blockComment !== undefined) {
+      const commentStart = cursor;
+      const [opening, closing] = blockComment;
+      let end;
+      if (nestedBlockComments) {
+        let depth = 1;
+        end = cursor + opening.length;
+        while (end < length && depth) {
+          if (text.startsWith(opening, end)) {
+            depth += 1;
+            end += opening.length;
+          } else if (text.startsWith(closing, end)) {
+            depth -= 1;
+            end += closing.length;
+          } else {
+            end += 1;
+          }
+        }
+      } else {
+        const found = text.indexOf(closing, cursor + opening.length);
+        end = found < 0 ? length : found + closing.length;
+      }
+      if (
+        phpSource &&
+        text.startsWith("/**", commentStart) &&
+        phpDocBlocks !== null
+      ) {
+        phpDocBlocks.push([commentStart, end]);
+      }
+      pieces.push(text.slice(cursor, end).replace(/[^\r\n]/g, " "));
+      cursor = end;
+      continue;
+    }
+    if (
+      javascriptSource &&
+      text[cursor] === "/" &&
+      regexAllowed
+    ) {
+      const regexEnd = javascriptRegexLiteralEnd(
+        text,
+        cursor,
+        javascriptRegexBudget,
+      );
+      if (regexEnd !== null) {
+        pieces.push(text.slice(cursor, regexEnd).replace(/[^\r\n]/g, " "));
+        cursor = regexEnd;
+        regexAllowed = false;
+        pendingControlParen = false;
+        pendingBlockStatement = false;
+        statementStart = false;
+        declarationContext = false;
+        continue;
+      }
+    }
+    if (
+      rustSource &&
+      (cursor === 0 || !/[A-Za-z0-9]/.test(text[cursor - 1])) &&
+      text[cursor - 1] !== "_"
+    ) {
+      const rawEnd = rustRawStringEnd(text, cursor);
+      if (rawEnd !== null) {
+        pieces.push(text.slice(cursor, rawEnd).replace(/[^\r\n]/g, " "));
+        cursor = rawEnd;
+        continue;
+      }
+    }
+    if (
+      cppSource &&
+      (cursor === 0 || !/[A-Za-z0-9]/.test(text[cursor - 1])) &&
+      text[cursor - 1] !== "_"
+    ) {
+      const rawEnd = cppRawStringEnd(text, cursor);
+      if (rawEnd !== null) {
+        pieces.push(text.slice(cursor, rawEnd).replace(/[^\r\n]/g, " "));
+        cursor = rawEnd;
+        continue;
+      }
+    }
+    if (
+      csharpSource &&
+      (text.startsWith('@"', cursor) ||
+        text.startsWith('$@"', cursor) ||
+        text.startsWith('@$"', cursor))
+    ) {
+      const quote = text.indexOf('"', cursor);
+      const end = quotedSourceEnd(text, quote, '"', null, true, true);
+      pieces.push(text.slice(cursor, end).replace(/[^\r\n]/g, " "));
+      cursor = end;
+      continue;
+    }
+    if (tripleQuoted && text.startsWith('"""', cursor)) {
+      const found = text.indexOf('"""', cursor + 3);
+      const end = found < 0 ? length : found + 3;
+      pieces.push(text.slice(cursor, end).replace(/[^\r\n]/g, " "));
+      cursor = end;
+      continue;
+    }
+    if (backtickSource && text[cursor] === "`") {
       const end = quotedSourceEnd(
         text,
         cursor,
         "`",
-        javascript ? "\\" : null,
+        javascriptSource ? "\\" : null,
         false,
         true,
       );
-      maskSourceRange(chars, cursor, end);
+      pieces.push(text.slice(cursor, end).replace(/[^\r\n]/g, " "));
       cursor = end;
-      if (javascript) {
+      if (javascriptSource) {
         regexAllowed = false;
+        pendingControlParen = false;
+        pendingBlockStatement = false;
+        statementStart = false;
+        declarationContext = false;
       }
+      continue;
+    }
+    if (
+      powershellSource &&
+      (text.startsWith("@'", cursor) || text.startsWith('@"', cursor))
+    ) {
+      const closing = text.indexOf(`${text[cursor + 1]}@`, cursor + 2);
+      const end = closing < 0 ? length : closing + 2;
+      pieces.push(text.slice(cursor, end).replace(/[^\r\n]/g, " "));
+      cursor = end;
       continue;
     }
     if (text[cursor] === "'" || text[cursor] === '"') {
       const quote = text[cursor];
-      const firstClose = shell && quote === "'" ? text.indexOf("'", cursor + 1) : -1;
-      const end =
-        shell && quote === "'"
-          ? firstClose < 0
-            ? text.length
-            : firstClose + 1
-          : quotedSourceEnd(
-              text,
-              cursor,
-              quote,
-              shell ? null : "\\",
-              false,
-              shell || php || extension === ".rb" || powershell,
-            );
-      maskSourceRange(chars, cursor, end);
+      let end;
+      if (shellSource && quote === "'") {
+        const closing = text.indexOf("'", cursor + 1);
+        end = closing < 0 ? length : closing + 1;
+      } else if (rustSource && quote === "'") {
+        rustCharacterLiteral.lastIndex = cursor;
+        const character = rustCharacterLiteral.exec(text);
+        if (character === null) {
+          pieces.push(quote);
+          cursor += 1;
+          continue;
+        }
+        end = character.index + character[0].length;
+      } else {
+        end = quotedSourceEnd(
+          text,
+          cursor,
+          quote,
+          powershellSource
+            ? "`"
+            : shellSource && quote === "'"
+              ? null
+              : "\\",
+          powershellSource,
+          shellSource ||
+            rubySource ||
+            powershellSource ||
+            phpSource,
+        );
+      }
+      pieces.push(text.slice(cursor, end).replace(/[^\r\n]/g, " "));
       cursor = end;
-      if (javascript) {
+      if (javascriptSource) {
         regexAllowed = false;
+        pendingControlParen = false;
+        pendingBlockStatement = false;
+        statementStart = false;
+        declarationContext = false;
       }
       continue;
     }
-    if (javascript && /[A-Za-z_]/.test(text[cursor])) {
+    if (javascriptSource && /[A-Za-z]/.test(text[cursor])) {
       let end = cursor + 1;
-      while (end < text.length && /[A-Za-z0-9_]/.test(text[end])) {
+      while (end < length && /[A-Za-z0-9]/.test(text[end])) {
         end += 1;
       }
-      const token = text.slice(cursor, end).toLowerCase();
+      const token = text.slice(cursor, end);
+      pieces.push(token);
       cursor = end;
-      regexAllowed = regexPrefixKeywords.has(token);
-      if (controlParenKeywords.has(token)) {
+      const folded = token.toLowerCase();
+      const declarationPosition = declarationContext;
+      statementStart = false;
+      pendingBlockStatement = false;
+      regexAllowed = javascriptRegexPrefixKeywords.has(folded);
+      if (controlParenKeywords.has(folded)) {
         pendingControlParen = true;
-      } else if (token === "await" && pendingControlParen) {
+        declarationContext = false;
+      } else if (["else", "do", "finally", "try"].includes(folded)) {
         regexAllowed = true;
+        statementStart = true;
+        pendingBlockStatement = true;
+        declarationContext = true;
+      } else if (
+        declarationPosition &&
+        ["async", "default", "export"].includes(folded)
+      ) {
+        declarationContext = true;
+      } else if (
+        declarationPosition &&
+        ["class", "function"].includes(folded)
+      ) {
+        pendingDeclarationBlock = true;
+        declarationContext = false;
+      } else if (folded === "await" && pendingControlParen) {
+        regexAllowed = true;
+        declarationContext = false;
       } else {
         pendingControlParen = false;
+        declarationContext = false;
       }
       continue;
     }
-    if (!javascript) {
-      cursor += 1;
-      continue;
-    }
-    const character = text[cursor];
-    if (character === "(") {
-      parenRegexStack.push(pendingControlParen);
-      pendingControlParen = false;
-      regexAllowed = true;
-    } else if (character === ")") {
-      regexAllowed = parenRegexStack.length
-        ? parenRegexStack.pop()
-        : false;
-      pendingControlParen = false;
-    } else if (character === "[" || character === "{") {
-      regexAllowed = true;
-      pendingControlParen = false;
-    } else if (character === "]" || character === "}") {
-      regexAllowed = false;
-      pendingControlParen = false;
-    } else if (
-      (character === "+" || character === "-") &&
-      text.startsWith(character.repeat(2), cursor)
+    if (
+      javascriptSource &&
+      (text[cursor] === "_" ||
+        text[cursor] === "$" ||
+        text.charCodeAt(cursor) > 127)
     ) {
-      cursor += 2;
+      let end = cursor + 1;
+      while (
+        end < length &&
+        (/[A-Za-z0-9]/.test(text[end]) ||
+          text[end] === "_" ||
+          text[end] === "$" ||
+          text.charCodeAt(end) > 127)
+      ) {
+        end += 1;
+      }
+      pieces.push(text.slice(cursor, end));
+      cursor = end;
       regexAllowed = false;
       pendingControlParen = false;
+      pendingBlockStatement = false;
+      statementStart = false;
+      declarationContext = false;
       continue;
-    } else if (character === ".") {
+    }
+    if (
+      javascriptSource &&
+      (/[0-9]/.test(text[cursor]) ||
+        (text[cursor] === "." &&
+          cursor + 1 < length &&
+          /[0-9]/.test(text[cursor + 1])))
+    ) {
+      let end = cursor + 1;
+      while (
+        end < length &&
+        (/[A-Za-z0-9]/.test(text[end]) ||
+          text[end] === "." ||
+          text[end] === "_")
+      ) {
+        end += 1;
+      }
+      pieces.push(text.slice(cursor, end));
+      cursor = end;
       regexAllowed = false;
       pendingControlParen = false;
-    } else if (/[ \t\r\n]/.test(character)) {
-      // Whitespace does not decide whether the next slash starts a regex.
-    } else if (!/[ \t\r\n]/.test(character)) {
-      regexAllowed = true;
-      pendingControlParen = false;
+      pendingBlockStatement = false;
+      statementStart = false;
+      declarationContext = false;
+      continue;
     }
+    if (javascriptSource) {
+      const character = text[cursor];
+      if (character === "(") {
+        parenRegexStack.push(pendingControlParen);
+        pendingControlParen = false;
+        pendingBlockStatement = false;
+        statementStart = false;
+        declarationContext = false;
+        regexAllowed = true;
+      } else if (character === ")") {
+        const closesControlParen = parenRegexStack.length
+          ? parenRegexStack.pop()
+          : false;
+        regexAllowed = closesControlParen;
+        statementStart = closesControlParen;
+        declarationContext = closesControlParen;
+        if (pendingDeclarationBlock && !parenRegexStack.length) {
+          pendingBlockStatement = true;
+          pendingDeclarationBlock = false;
+        } else {
+          pendingBlockStatement = closesControlParen;
+        }
+        pendingControlParen = false;
+      } else if (character === "[") {
+        regexAllowed = true;
+        pendingControlParen = false;
+        pendingBlockStatement = false;
+        statementStart = false;
+        declarationContext = false;
+      } else if (character === "{") {
+        const isBlock =
+          pendingBlockStatement ||
+          pendingControlParen ||
+          (pendingDeclarationBlock && !parenRegexStack.length) ||
+          statementStart;
+        braceRegexStack.push(isBlock);
+        regexAllowed = true;
+        pendingControlParen = false;
+        pendingBlockStatement = false;
+        if (pendingDeclarationBlock && !parenRegexStack.length) {
+          pendingDeclarationBlock = false;
+        }
+        statementStart = isBlock;
+        declarationContext = isBlock;
+      } else if (character === "]") {
+        regexAllowed = false;
+        pendingControlParen = false;
+        pendingBlockStatement = false;
+        statementStart = false;
+        declarationContext = false;
+      } else if (character === "}") {
+        const isBlock = braceRegexStack.length
+          ? braceRegexStack.pop()
+          : false;
+        regexAllowed = isBlock;
+        pendingControlParen = false;
+        pendingBlockStatement = false;
+        statementStart = isBlock;
+        declarationContext = isBlock;
+      } else if (" \t\r\n".includes(character)) {
+        // Whitespace does not decide whether the next slash is a regex.
+      } else if (character === ".") {
+        regexAllowed = false;
+        pendingControlParen = false;
+        pendingBlockStatement = false;
+        statementStart = false;
+        declarationContext = false;
+      } else if (character === ";") {
+        regexAllowed = true;
+        pendingControlParen = false;
+        pendingBlockStatement = false;
+        statementStart = true;
+        declarationContext = true;
+      } else if (
+        (character === "+" || character === "-") &&
+        text.startsWith(character.repeat(2), cursor)
+      ) {
+        pieces.push(character.repeat(2));
+        cursor += 2;
+        regexAllowed = false;
+        pendingControlParen = false;
+        pendingBlockStatement = false;
+        statementStart = false;
+        declarationContext = false;
+        continue;
+      } else {
+        regexAllowed = true;
+        pendingControlParen = false;
+        pendingBlockStatement = false;
+        statementStart = false;
+        declarationContext = false;
+      }
+    }
+    pieces.push(text[cursor]);
     cursor += 1;
   }
-  return { visible: chars.join(""), phpDocBlocks };
+  return pieces.join("");
+}
+
+const JAVASCRIPT_TEST_STRUCTURE =
+  /(?:^|\s)(?:(?:async[ \t]+)?def[ \t]+test[_A-Za-z0-9]*[ \t]*\(|def[ \t]+test[_A-Za-z0-9]*[ \t]*(?:\r?\n|$)|\b(?:void|fun|function)[ \t]+test[_A-Za-z0-9]*[ \t]*\(|@(?:Test|ParameterizedTest|TestMethod)\b|#\[test\]|\[(?:Fact|Theory|TestMethod|Test)\]|(?<![.])\b(?:describe|it|test)[ \t]*\(|(?:^|\s)func[ \t]+Test[A-Za-z0-9_]*[ \t]*\()/i;
+const JAVASCRIPT_TEST_ASSERTION =
+  /(?<![.\w$])\b(?:assert[A-Za-z0-9_]*|expect)[ \t]*\(/gi;
+const POWERSHELL_TEST_CONTENT =
+  /(?:^|[;{}\r\n])[ \t]*((?:Describe|Context|It)\b)(?=[ \t]*\{)/gim;
+
+function powershellHasPesterTests(visibleCode) {
+  const pattern = new RegExp(POWERSHELL_TEST_CONTENT.source, "gim");
+  const matches = [];
+  let match;
+  while ((match = pattern.exec(visibleCode)) !== null) {
+    matches.push(match.index + match[0].indexOf(match[1]));
+    if (!pattern.global) {
+      break;
+    }
+  }
+  if (!matches.length) {
+    return false;
+  }
+  const stack = [];
+  let matchIndex = 0;
+  for (let index = 0; index < visibleCode.length; index += 1) {
+    if (matchIndex < matches.length && index === matches[matchIndex]) {
+      if (!stack.some(Boolean)) {
+        return true;
+      }
+      matchIndex += 1;
+    }
+    const character = visibleCode[index];
+    if (character === "{") {
+      const prefix = visibleCode.slice(Math.max(0, index - 256), index);
+      stack.push(/\bfunction\b[^{};]*$/i.test(prefix));
+    } else if (character === "}" && stack.length) {
+      stack.pop();
+    }
+  }
+  return false;
+}
+
+function javascriptHasTestContent(visibleCode) {
+  if (JAVASCRIPT_TEST_STRUCTURE.test(visibleCode)) {
+    return true;
+  }
+  const pattern = new RegExp(JAVASCRIPT_TEST_ASSERTION.source, "gi");
+  const candidates = [];
+  let match;
+  while ((match = pattern.exec(visibleCode)) !== null) {
+    candidates.push(match.index);
+  }
+  if (!candidates.length) {
+    return false;
+  }
+  let braceDepth = 0;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let arrowDepths = [];
+  let arrowWaiting = [];
+  let candidateIndex = 0;
+  let index = 0;
+  const sameDepth = (left, right) =>
+    left[0] === right[0] &&
+    left[1] === right[1] &&
+    left[2] === right[2];
+  while (index < visibleCode.length && candidateIndex < candidates.length) {
+    if (index === candidates[candidateIndex]) {
+      if (
+        braceDepth === 0 &&
+        !arrowDepths.length &&
+        !/\bfunction[ \t]*$/.test(
+          visibleCode.slice(Math.max(0, index - 32), index),
+        )
+      ) {
+        return true;
+      }
+      candidateIndex += 1;
+    }
+    const character = visibleCode[index];
+    if (character === "'" || character === '"' || character === "`") {
+      const quote = character;
+      index += 1;
+      while (index < visibleCode.length) {
+        if (visibleCode[index] === "\\") {
+          index += 2;
+          continue;
+        }
+        if (visibleCode[index] === quote) {
+          index += 1;
+          break;
+        }
+        index += 1;
+      }
+      continue;
+    }
+    if (character === "=" && visibleCode.startsWith("=>", index)) {
+      const depths = [braceDepth, parenDepth, bracketDepth];
+      let lookahead = index + 2;
+      while (
+        lookahead < visibleCode.length &&
+        /\s/.test(visibleCode[lookahead])
+      ) {
+        lookahead += 1;
+      }
+      if (lookahead < visibleCode.length && visibleCode[lookahead] === "{") {
+        arrowWaiting.push(depths);
+      } else {
+        arrowDepths.push(depths);
+      }
+      index += 2;
+      continue;
+    }
+    if (character === "{") {
+      const depths = [braceDepth, parenDepth, bracketDepth];
+      if (
+        arrowWaiting.length &&
+        sameDepth(arrowWaiting[arrowWaiting.length - 1], depths)
+      ) {
+        arrowWaiting.pop();
+      }
+      braceDepth += 1;
+      arrowDepths = arrowDepths.filter((depth) => depth[0] < braceDepth);
+    } else if (character === "}") {
+      braceDepth = Math.max(0, braceDepth - 1);
+      arrowDepths = arrowDepths.filter((depth) => depth[0] <= braceDepth);
+      arrowWaiting = arrowWaiting.filter((depth) => depth[0] <= braceDepth);
+    } else if (character === "(") {
+      parenDepth += 1;
+    } else if (character === ")") {
+      parenDepth = Math.max(0, parenDepth - 1);
+      arrowDepths = arrowDepths.filter((depth) => depth[1] <= parenDepth);
+    } else if (character === "[") {
+      bracketDepth += 1;
+    } else if (character === "]") {
+      bracketDepth = Math.max(0, bracketDepth - 1);
+      arrowDepths = arrowDepths.filter((depth) => depth[2] <= bracketDepth);
+    } else if (character === ";") {
+      const current = [braceDepth, parenDepth, bracketDepth];
+      arrowDepths = arrowDepths.filter((depth) => !sameDepth(depth, current));
+    }
+    index += 1;
+  }
+  return false;
+}
+
+function pythonHasTestContent(content) {
+  const visible = pythonSourceWithoutCommentsAndStrings(String(content));
+  const lines = visible.split(/\r?\n/);
+  const testcaseAliases = new Set();
+  const unittestModules = new Set();
+  for (const line of lines) {
+    if (/^\S/.test(line)) {
+      const importMatch = /^import\s+unittest(?:\s+as\s+([A-Za-z_]\w*))?/.exec(
+        line,
+      );
+      if (importMatch) {
+        unittestModules.add(importMatch[1] ?? "unittest");
+      }
+      const fromMatch =
+        /^from\s+unittest(?:\.case)?\s+import\s+(.+)$/.exec(line);
+      if (fromMatch) {
+        for (const part of fromMatch[1].split(",")) {
+          const aliasMatch =
+            /^\s*TestCase(?:\s+as\s+([A-Za-z_]\w*))?\s*$/.exec(part);
+          if (aliasMatch) {
+            testcaseAliases.add(aliasMatch[1] ?? "TestCase");
+          }
+        }
+      }
+    }
+  }
+  const classes = new Map();
+  let currentClass = null;
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+    const line = lines[lineIndex];
+    if (!line.trim()) {
+      continue;
+    }
+    const indent = /^[ \t]*/.exec(line)[0].length;
+    if (
+      indent === 0 &&
+      /^(?:async[ \t]+)?def[ \t]+test[_A-Za-z0-9]*[ \t]*\([^)\r\n]*\)[ \t]*:/.test(
+        line,
+      )
+    ) {
+      return true;
+    }
+    if (indent === 0) {
+      currentClass = null;
+      const classMatch =
+        /^class\s+([A-Za-z_]\w*)\s*(?:\(([^)]*)\))?\s*:/.exec(line);
+      if (classMatch) {
+        const bases = (classMatch[2] ?? "")
+          .split(",")
+          .map((base) => base.trim())
+          .filter(Boolean);
+        currentClass = {
+          name: classMatch[1],
+          bases,
+          methodIndent: null,
+          hasTestMethod: false,
+        };
+        classes.set(currentClass.name, currentClass);
+      }
+      continue;
+    }
+    if (currentClass) {
+      if (currentClass.methodIndent === null) {
+        currentClass.methodIndent = indent;
+      }
+      const trimmed = line.slice(indent);
+      if (
+        indent === currentClass.methodIndent &&
+        /^(?:async[ \t]+)?def[ \t]+test[_A-Za-z0-9]*[ \t]*\([^)\r\n]*\)[ \t]*:/.test(
+          trimmed,
+        )
+      ) {
+        currentClass.hasTestMethod = true;
+      }
+    }
+  }
+  const isTestcaseClass = (className, seen) => {
+    const node = classes.get(className);
+    if (!node) {
+      return false;
+    }
+    for (const base of node.bases) {
+      if (testcaseAliases.has(base)) {
+        return true;
+      }
+      if (base.includes(".")) {
+        const [moduleName, attribute] = base.split(".", 2);
+        if (
+          attribute === "TestCase" &&
+          unittestModules.has(moduleName)
+        ) {
+          return true;
+        }
+      }
+      if (classes.has(base) && !seen.has(base)) {
+        seen.add(base);
+        if (isTestcaseClass(base, seen)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+  for (const node of classes.values()) {
+    if (
+      node.hasTestMethod &&
+      (node.name.startsWith("Test") ||
+        isTestcaseClass(node.name, new Set([node.name])))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function inspectTestSource(path, content) {
+  const phpDocBlocks = [];
+  return {
+    visible: sourceWithoutCommentsAndStrings(path, content, phpDocBlocks),
+    phpDocBlocks,
+  };
 }
 
 function isTestFile(path, content = undefined) {
@@ -5263,7 +7485,7 @@ function isTestFile(path, content = undefined) {
     return false;
   }
   if (
-    !/\.(?:bats|c|cc|cpp|cs|go|java|js|jsx|kt|kts|mjs|php|ps1|py|rb|rs|sh|swift|ts|tsx)$/i.test(
+    !/\.(?:bats|c|cc|cjs|cpp|cs|go|java|js|jsx|kt|kts|mjs|php|ps1|py|rb|rs|sh|swift|ts|tsx)$/i.test(
       name,
     )
   ) {
@@ -5278,18 +7500,39 @@ function isTestFile(path, content = undefined) {
     if (!visible.trim()) {
       return false;
     }
-    return name.endsWith(".py")
-      ? PYTHON_TEST_CONTENT.test(visible)
-      : (name.endsWith(".php") &&
-            phpDocBlocks.some(([start, end]) =>
-              /@test(?![A-Za-z0-9_])/i.test(text.slice(start, end)),
-            )) ||
-          TEST_CONTENT.test(visible);
+    if (name.endsWith(".py")) {
+      return pythonHasTestContent(text);
+    }
+    if (name.endsWith(".rs")) {
+      return /#\[test\]/.test(visible);
+    }
+    if (/\.(?:cjs|js|jsx|mjs|ts|tsx)$/.test(name)) {
+      return javascriptHasTestContent(visible);
+    }
+    if (name.endsWith(".ps1")) {
+      return (
+        powershellHasPesterTests(visible) ||
+        TEST_CONTENT.test(visible)
+      );
+    }
+    if (
+      name.endsWith(".php") &&
+      phpDocBlocks.some(([start, end]) =>
+        /@test(?![A-Za-z0-9_])/i.test(text.slice(start, end)),
+      )
+    ) {
+      return true;
+    }
+    return TEST_CONTENT.test(visible);
+  }
+  if (name.endsWith(".rs")) {
+    return true;
   }
   if (
     name.startsWith("test_") ||
     /_test\.[^.]+$/.test(name) ||
     /\.(?:test|spec)\.[^.]+$/.test(name) ||
+    /tests?\.(?:cs|swift|ps1)$/.test(name) ||
     /_spec\.rb$/.test(name) ||
     name.endsWith(".bats") ||
     (originalName.endsWith(".php") && /Tests?\.php$/.test(originalName))
@@ -5717,13 +7960,17 @@ function hasNonBadgeVisual(text, files) {
 
   for (const match of source.matchAll(/<img\b[^<>]*>/gi)) {
     const sourceMatch =
-      /\bsrc[ \t]*=[ \t]*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i.exec(match[0]);
+      /(?<![A-Za-z0-9_:-])src(?![A-Za-z0-9_:-])[ \t]*=[ \t]*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i.exec(
+        match[0],
+      );
     if (!sourceMatch) {
       continue;
     }
     const url = sourceMatch[1] ?? sourceMatch[2] ?? sourceMatch[3];
     const altMatch =
-      /\balt[ \t]*=[ \t]*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(match[0]);
+      /(?<![A-Za-z0-9_:-])alt(?![A-Za-z0-9_:-])[ \t]*=[ \t]*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(
+        match[0],
+      );
     const alt = altMatch
       ? altMatch.slice(1).find((group) => group !== undefined) ?? ""
       : "";
@@ -5907,6 +8154,7 @@ function normalizedRunnableEntries(items) {
 function firstRunnableCommandWithContext(
   blocks,
   credentialContext = [],
+  redactOutput = true,
 ) {
   const entries = normalizedRunnableEntries(blocks);
   const contextEntries = normalizedRunnableEntries(credentialContext);
@@ -5949,6 +8197,9 @@ function firstRunnableCommandWithContext(
   }
   if (detected === null) {
     return null;
+  }
+  if (!redactOutput) {
+    return "[detected]";
   }
 
   const normalizedBodies = [...entries, ...contextEntries].map(
@@ -6041,7 +8292,12 @@ function firstRunnableCommandWithContext(
 
 const TEST_COMMAND_HEADS = new Set([
   "pytest",
+  "rspec",
+  "phpunit",
+  "tox",
+  "nox",
   "npm",
+  "node",
   "pnpm",
   "yarn",
   "cargo",
@@ -6091,8 +8347,7 @@ function documentedTestCommand(segment, depth = 0) {
   const { command, start: commandStart } = token;
   if (
     !TEST_COMMAND_HEADS.has(command) &&
-    command !== "python" &&
-    command !== "python3"
+    !PYTHON_COMMAND_NAME.test(command)
   ) {
     return null;
   }
@@ -6102,14 +8357,14 @@ function documentedTestCommand(segment, depth = 0) {
     return null;
   }
   const words = records.map((record) => record.decoded.toLowerCase());
-  if (words[0] !== command) {
+  if (commandBasename(records[0].decoded) !== command) {
     return null;
   }
   let matched = false;
   let argumentStart = 1;
-  if (command === "pytest") {
+  if (["pytest", "rspec", "phpunit", "tox", "nox"].includes(command)) {
     matched = true;
-  } else if (command === "python" || command === "python3") {
+  } else if (PYTHON_COMMAND_NAME.test(command)) {
     if (
       words.length >= 3 &&
       words[1] === "-m" &&
@@ -6134,6 +8389,17 @@ function documentedTestCommand(segment, depth = 0) {
       matched = true;
       argumentStart = 3;
     }
+  } else if (command === "node") {
+    const separatorIndex = words.indexOf("--", 1);
+    const separator =
+      separatorIndex < 0 ? words.length : separatorIndex;
+    for (let index = 1; index < separator; index += 1) {
+      if (words[index] === "--test" || words[index] === "--test-only") {
+        matched = true;
+        argumentStart = index + 1;
+        break;
+      }
+    }
   } else if (words.length >= 2 && words[1] === "test") {
     matched = true;
     argumentStart = 2;
@@ -6145,6 +8411,7 @@ function documentedTestCommand(segment, depth = 0) {
 }
 
 function shellTextHasTestCommand(text, trustProse = false) {
+  text = maskShellHeredocBodies(text);
   for (const rawLine of shellContinuationLines(text)) {
     let line = rawLine.trim();
     if (!line || line.startsWith("#") || line.startsWith("//")) {
@@ -6183,10 +8450,10 @@ function shellTextHasTestCommand(text, trustProse = false) {
 }
 
 function readmeHasTestCommand(text, formatHint = null) {
-  const visible = visibleReadme(text);
+  const formatKind = formatHint || readmeFormat(null, text);
+  const visible = visibleReadme(text, formatKind);
   let blockRanges = [];
   let blocks = [];
-  const formatKind = formatHint || readmeFormat(null, visible);
   if (formatKind === "rst") {
     const records = rstCodeBlockRecords(visible);
     blockRanges = records.map(([start, end]) => [start, end]);
@@ -6205,13 +8472,17 @@ function readmeHasTestCommand(text, formatHint = null) {
       return true;
     }
   }
-  const inlineSpans = inlineCodeSpanRecords(visible, blockRanges);
-  for (const [, , body] of inlineSpans) {
-    if (shellTextHasTestCommand(body)) {
+  const inlineEntries = inlineCommandEntries(
+    visible,
+    blockRanges,
+    formatKind === "rst" ? 2 : null,
+  );
+  for (const [, , , body] of inlineEntries) {
+    if (shellTextHasTestCommand(body, true)) {
       return true;
     }
   }
-  for (const line of maskedReadmeCode(visible).split("\n")) {
+  for (const line of maskedReadmeCode(visible, formatKind).split("\n")) {
     if (line.trim()) {
       const candidate = line.trim();
       if (PROMPT_PREFIX.test(candidate)) {
@@ -6746,7 +9017,7 @@ export function auditRepository({
   );
   const readmeText = readText(index, readme);
   const format = readmeFormat(readme, readmeText);
-  const readmeVisible = visibleReadme(readmeText);
+  const readmeVisible = visibleReadme(readmeText, format);
   const readmeOverview = renderedReadmeText(readmeVisible, format);
   const headings =
     format === "rst"
@@ -6893,13 +9164,11 @@ export function auditRepository({
     const candidateCommand = firstRunnableCommandWithContext(
       sectionBlocks,
       credentialContext,
+      false,
     );
     if (candidateCommand) {
       quickCommand = candidateCommand;
-      quickRunnable = [
-        title,
-        sanitizeEvidence(candidateCommand, 500),
-      ];
+      quickRunnable = [title, "copy-paste command present"];
       break;
     }
   }
@@ -6911,7 +9180,7 @@ export function auditRepository({
       "pass",
       8,
       8,
-      `${readme}: ${quickRunnable[0]}: ${quickRunnable[1]}`,
+      `${readme}: quickstart section: copy-paste command present`,
       "",
     );
   } else if (quickHeading || shellBlocks.length) {
@@ -6944,6 +9213,7 @@ export function auditRepository({
   let runnableCommand = firstRunnableCommandWithContext(
     [...shellBlocks, ...inlineRunnableBlocks],
     credentialContext,
+    false,
   );
   if (runnableCommand === null && quickCommand !== null) {
     runnableCommand = quickCommand;
@@ -6961,7 +9231,7 @@ export function auditRepository({
       "pass",
       8,
       8,
-      `${readme}: ${sanitizeEvidence(runnableCommand, 500)}`,
+      `${readme}: copy-paste command present`,
       "",
     );
   } else if (examplesFile) {

@@ -2,6 +2,31 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.4.38 - 2027-01-02
+
+- Hardened shell credential redaction across quote-aware redirections,
+  `read` here-strings, declarations, arrays, positional parameters, indirect
+  references, namerefs, and OpenSSL `-pass`, `-passin`, `-passout`, `-k`, and
+  `-K` operands, including `env:` variable sources.
+- Made Quickstart, runnable-command, heading, and Python CLI evidence fixed or
+  sanitized so raw command operands, credentials, and repository markup cannot
+  be reflected into reports.
+- Reworked Markdown and reStructuredText rendering around comments, inline
+  code, indented and unclosed fences, link destinations, HTML attributes, and
+  tab-indented headings so hidden or decorative syntax cannot inflate scores.
+- Tightened verification detection for Pester calls, Python AST aliases and
+  inheritance, CommonJS files, Node `--test`/`--test-only`, Pester and PHP test
+  structure, Rust inline tests, shell/Ruby/PHP heredocs, and additional
+  argument-free runners while bounding hostile regex and assignment scans.
+- Hardened loose Git tag metadata inspection with root-anchored no-follow
+  reads and explicit warnings when tag paths cannot be safely inspected.
+- Clarified that open P0/P1/P2 findings control the launch verdict and cannot
+  be overridden by the mechanical surface score.
+- Expanded verification to 286 Python tests (one host-specific skip) and 132
+  dependency-free Node tests; the self-audit remains 100/100.
+- Prepared with Codex/OpenAI assistance, with changes reviewed and verified
+  before release.
+
 ## 0.4.37 - 2027-01-02
 
 - Widened credential-name redaction to cover `credential` and `credentials`,
