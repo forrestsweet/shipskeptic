@@ -1,4 +1,4 @@
-export const VERSION = "0.4.34";
+export const VERSION = "0.4.35";
 export const MAX_TEXT_BYTES = 262_144;
 
 const README_NAMES = new Set([
@@ -47,9 +47,9 @@ const WORKFLOW_KEY =
 const BLOCK_SCALAR =
   /^[|>](?:[+-]?[1-9]?|[1-9]?[+-]?)[^\S\r\n]*(?:#.*)?$/;
 const TEST_CONTENT =
-  /(?:^|[\s;])(?:import|from)[ \t]+(?:pytest|unittest)\b|(?:^|\s)(?:async[ \t]+)?def[ \t]+test[_A-Za-z0-9]*[ \t]*\(|(?:^|\s)class[ \t]+(?:Test|\w*Tests?)\b|@(?:Test|ParameterizedTest)\b|#\[test\]|\b(?:describe|it|test)[ \t]*\(|\b(?:assert[A-Za-z_]*|expect)[ \t]*\(|\bassert\b/i;
+  /(?:^|[\s;])(?:import|from)[ \t]+(?:pytest|unittest)\b|(?:^|\s)(?:async[ \t]+)?def[ \t]+test[_A-Za-z0-9]*[ \t]*\(|(?:^|\s)def[ \t]+test[_A-Za-z0-9]*[ \t]*(?:\r?\n|$)|@(?:Test|ParameterizedTest|TestMethod)\b|#\[test\]|\[(?:Fact|Theory|TestMethod|Test)\]|\b(?:describe|it|test)[ \t]*\(|\b(?:void|fun|function)[ \t]+test[_A-Za-z0-9]*[ \t]*\(|\b(?:assert[A-Za-z_]*|expect)[ \t]*\(|\bfunc[ \t]+Test[A-Za-z0-9_]*[ \t]*\(/i;
 const PYTHON_TEST_CONTENT =
-  /(?:^|\s)(?:async[ \t]+)?def[ \t]+test[_A-Za-z0-9]*[ \t]*\(|(?:^|\s)class[ \t]+(?:Test[A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*Tests?)[ \t]*(?:\(|:)|(?:^|\s)class[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]*\([ \t]*unittest[ \t]*\.[ \t]*(?:TestCase|IsolatedAsyncioTestCase)(?![A-Za-z0-9_])/i;
+  /(?:^|\s)(?:async[ \t]+)?def[ \t]+test[_A-Za-z0-9]*[ \t]*\(/i;
 const CONTROL_CHARACTERS =
   /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 const SECRET_NAMES =
@@ -57,6 +57,30 @@ const SECRET_NAMES =
 const SECRET_NAME_ONLY = new RegExp(`^${SECRET_NAMES}$`, "i");
 const SECRET_VALUE =
   "(?:(?:\"(?:\\\\[^\\r\\n]|[^\"\\\\\\r\\n])*\"|'[^'\\r\\n]*'|\\\\[^\\r\\n]|[^\\s\"'\\\\;&|<>()])+)";
+const SENSITIVE_URL_QUERY_KEYS = new Set([
+  "access_token",
+  "auth",
+  "code",
+  "key",
+  "password",
+  "secret",
+  "sig",
+  "signature",
+  "token",
+  "x-amz-credential",
+  "x-amz-security-token",
+  "x-amz-signature",
+  "x-goog-credential",
+  "x-goog-security-token",
+  "x-goog-signature",
+]);
+const PERCENT_ENCODED_URL_QUERY_PATTERN = new RegExp(
+  `[?&](?<key>` +
+    `(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})*` +
+    `%[0-9A-Fa-f]{2}(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})*` +
+    `)=(?:"[^"\\r\\n]*"|'[^'\\r\\n]*'|[^&\\s"']+)`,
+  "gi",
+);
 const SECRET_ARGUMENT_PREFIX = new RegExp(
   `(?:` +
     `(?<![A-Za-z0-9_-])["']?--?${SECRET_NAMES}["']?(?:[ \\t]*[:=][ \\t]*)` +
@@ -77,7 +101,7 @@ const CURL_CREDENTIAL_OPTION =
 const WGET_CREDENTIAL_OPTION =
   /(?<![\w-])(?:--user(?![A-Za-z0-9_-])|--password(?![A-Za-z0-9_-])|--http-user(?![A-Za-z0-9_-])|--http-password(?![A-Za-z0-9_-])|--ftp-user(?![A-Za-z0-9_-])|--ftp-password(?![A-Za-z0-9_-]))/gi;
 const NPM_AUTH_TOKEN_OPTION =
-  /(?<![\w:/-])(\/\/[^\s"'`]*:(?:_authToken|_password|_auth))(?![A-Za-z0-9_-])(?:[ \t]*=[ \t]*|[ \t]+)/gi;
+  /(?<![A-Za-z0-9_.:/-])(\/\/[^\s"'`:]*:(?:_authToken|_password|_auth))(?![A-Za-z0-9_-])(?:[ \t]*=[ \t]*|[ \t]+)/gi;
 const DOCKER_PASSWORD_OPTION =
   /(?<![\w-])(?:-p(?=[\s=]|[^\s-])|--password(?![A-Za-z0-9_-]))/gi;
 const MYSQL_PASSWORD_OPTION = /(?<![\w-])-p(?=[^\s])/g;
@@ -157,6 +181,23 @@ const SECRET_PATTERNS = [
     pattern:
       /([?&](?:sig|signature|x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-credential|x-goog-security-token)=)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^&\s"']+)/gi,
     replacement: "$1[REDACTED]",
+  },
+  {
+    pattern: PERCENT_ENCODED_URL_QUERY_PATTERN,
+    replacement(match, _encodedKey, _offset, _input, groups) {
+      try {
+        if (
+          SENSITIVE_URL_QUERY_KEYS.has(
+            decodeURIComponent(groups.key).toLowerCase(),
+          )
+        ) {
+          return `${match.slice(0, match.indexOf("=") + 1)}[REDACTED]`;
+        }
+      } catch {
+        return match;
+      }
+      return match;
+    },
   },
 ];
 
@@ -3367,6 +3408,17 @@ function usesPasswordStdin(segment, command = null, depth = 0) {
       words.includes("--with-token")
     );
   }
+  if (command === "chpasswd") {
+    return true;
+  }
+  if (command === "passwd") {
+    return words.some(
+      (word) =>
+        word === "--stdin" ||
+        (word.startsWith("--stdin=") &&
+          ["true", "1", "yes", "on", "t"].includes(word.split("=")[1])),
+    );
+  }
   return false;
 }
 
@@ -4032,8 +4084,285 @@ function isContributingFile(path) {
   );
 }
 
+function maskSourceRange(chars, start, end) {
+  for (let index = start; index < end; index += 1) {
+    if (chars[index] !== "\n" && chars[index] !== "\r") {
+      chars[index] = " ";
+    }
+  }
+}
+
+function quotedSourceEnd(
+  text,
+  index,
+  quote,
+  escape = "\\",
+  doubled = false,
+  multiline = true,
+) {
+  let cursor = index + 1;
+  while (cursor < text.length) {
+    const character = text[cursor];
+    if (escape !== null && character === escape) {
+      if (cursor + 1 >= text.length) {
+        return text.length;
+      }
+      cursor += 2;
+      continue;
+    }
+    if (character === quote) {
+      if (doubled && cursor + 1 < text.length && text[cursor + 1] === quote) {
+        cursor += 2;
+        continue;
+      }
+      return cursor + 1;
+    }
+    if ((character === "\n" || character === "\r") && !multiline) {
+      return cursor;
+    }
+    cursor += 1;
+  }
+  return text.length;
+}
+
+function javascriptRegexLiteralEnd(text, index) {
+  let cursor = index + 1;
+  let inCharacterClass = false;
+  while (cursor < text.length) {
+    const character = text[cursor];
+    if (character === "\n" || character === "\r") {
+      return null;
+    }
+    if (character === "\\") {
+      if (
+        cursor + 1 >= text.length ||
+        text[cursor + 1] === "\n" ||
+        text[cursor + 1] === "\r"
+      ) {
+        return null;
+      }
+      cursor += 2;
+      continue;
+    }
+    if (character === "[") {
+      inCharacterClass = true;
+      cursor += 1;
+      continue;
+    }
+    if (character === "]" && inCharacterClass) {
+      inCharacterClass = false;
+      cursor += 1;
+      continue;
+    }
+    if (character === "/" && !inCharacterClass) {
+      cursor += 1;
+      while (cursor < text.length && /[A-Za-z]/.test(text[cursor])) {
+        cursor += 1;
+      }
+      return cursor;
+    }
+    cursor += 1;
+  }
+  return null;
+}
+
+function inspectTestSource(path, content) {
+  const text = String(content);
+  const extension = path.slice(path.lastIndexOf(".")).toLowerCase();
+  const chars = text.split("");
+  const phpDocBlocks = [];
+  if (extension === ".py") {
+    let cursor = 0;
+    while (cursor < text.length) {
+      if (text.startsWith('"""', cursor) || text.startsWith("'''", cursor)) {
+        const quote = text.slice(cursor, cursor + 3);
+        const closing = text.indexOf(quote, cursor + 3);
+        const end = closing < 0 ? text.length : closing + 3;
+        maskSourceRange(chars, cursor, end);
+        cursor = end;
+        continue;
+      }
+      if (text[cursor] === "'" || text[cursor] === '"') {
+        const end = quotedSourceEnd(
+          text,
+          cursor,
+          text[cursor],
+          "\\",
+          false,
+          false,
+        );
+        maskSourceRange(chars, cursor, end);
+        cursor = end;
+        continue;
+      }
+      if (text[cursor] === "#") {
+        const newline = text.indexOf("\n", cursor + 1);
+        const end = newline < 0 ? text.length : newline;
+        maskSourceRange(chars, cursor, end);
+        cursor = end;
+        continue;
+      }
+      cursor += 1;
+    }
+    return { visible: chars.join(""), phpDocBlocks };
+  }
+
+  const javascript =
+    extension === ".js" ||
+    extension === ".jsx" ||
+    extension === ".mjs" ||
+    extension === ".ts" ||
+    extension === ".tsx";
+  const shell = extension === ".sh" || extension === ".bats";
+  const powershell = extension === ".ps1";
+  const php = extension === ".php";
+  const backtick = javascript || php || extension === ".go";
+  const lineComments = shell
+    ? ["#"]
+    : php
+      ? ["//", "#"]
+      : powershell
+        ? ["#"]
+        : extension === ".rb"
+          ? ["#"]
+          : ["//"];
+  const blockComments = powershell
+    ? [["<#", "#>"]]
+    : php || (!shell && extension !== ".rb")
+      ? [["/*", "*/"]]
+      : [];
+  const regexPrefixKeywords = new Set([
+    "await",
+    "case",
+    "delete",
+    "in",
+    "instanceof",
+    "new",
+    "of",
+    "return",
+    "throw",
+    "typeof",
+    "void",
+    "yield",
+  ]);
+  let regexAllowed = true;
+  let cursor = 0;
+  while (cursor < text.length) {
+    const lineMarker = lineComments.find((marker) =>
+      text.startsWith(marker, cursor),
+    );
+    if (lineMarker !== undefined) {
+      const newline = text.indexOf("\n", cursor + lineMarker.length);
+      const end = newline < 0 ? text.length : newline;
+      maskSourceRange(chars, cursor, end);
+      cursor = end;
+      continue;
+    }
+    const blockMarker = blockComments.find(([opening]) =>
+      text.startsWith(opening, cursor),
+    );
+    if (blockMarker !== undefined) {
+      const [opening, closing] = blockMarker;
+      const found = text.indexOf(closing, cursor + opening.length);
+      const end = found < 0 ? text.length : found + closing.length;
+      if (php && text.startsWith("/**", cursor)) {
+        phpDocBlocks.push([cursor, end]);
+      }
+      maskSourceRange(chars, cursor, end);
+      cursor = end;
+      continue;
+    }
+    if (javascript && text[cursor] === "/" && regexAllowed) {
+      const end = javascriptRegexLiteralEnd(text, cursor);
+      if (end !== null) {
+        maskSourceRange(chars, cursor, end);
+        cursor = end;
+        regexAllowed = false;
+        continue;
+      }
+    }
+    if (backtick && text[cursor] === "`") {
+      const end = quotedSourceEnd(
+        text,
+        cursor,
+        "`",
+        javascript ? "\\" : null,
+        false,
+        true,
+      );
+      maskSourceRange(chars, cursor, end);
+      cursor = end;
+      if (javascript) {
+        regexAllowed = false;
+      }
+      continue;
+    }
+    if (text[cursor] === "'" || text[cursor] === '"') {
+      const quote = text[cursor];
+      const firstClose = shell && quote === "'" ? text.indexOf("'", cursor + 1) : -1;
+      const end =
+        shell && quote === "'"
+          ? firstClose < 0
+            ? text.length
+            : firstClose + 1
+          : quotedSourceEnd(
+              text,
+              cursor,
+              quote,
+              shell ? null : "\\",
+              false,
+              shell || php || extension === ".rb" || powershell,
+            );
+      maskSourceRange(chars, cursor, end);
+      cursor = end;
+      if (javascript) {
+        regexAllowed = false;
+      }
+      continue;
+    }
+    if (javascript && /[A-Za-z_]/.test(text[cursor])) {
+      let end = cursor + 1;
+      while (end < text.length && /[A-Za-z0-9_]/.test(text[end])) {
+        end += 1;
+      }
+      const token = text.slice(cursor, end).toLowerCase();
+      cursor = end;
+      regexAllowed = regexPrefixKeywords.has(token);
+      continue;
+    }
+    if (!javascript) {
+      cursor += 1;
+      continue;
+    }
+    const character = text[cursor];
+    if (character === "(" || character === "[" || character === "{") {
+      regexAllowed = true;
+    } else if (
+      character === ")" ||
+      character === "]" ||
+      character === "}" ||
+      character === "."
+    ) {
+      regexAllowed = false;
+    } else if (
+      (character === "+" || character === "-") &&
+      text.startsWith(character.repeat(2), cursor)
+    ) {
+      cursor += 2;
+      regexAllowed = false;
+      continue;
+    } else if (!/[ \t\r\n]/.test(character)) {
+      regexAllowed = true;
+    }
+    cursor += 1;
+  }
+  return { visible: chars.join(""), phpDocBlocks };
+}
+
 function isTestFile(path, content = undefined) {
-  const parts = cleanPath(path).toLowerCase().split("/");
+  const rawParts = cleanPath(path).split("/");
+  const originalName = rawParts[rawParts.length - 1] ?? "";
+  const parts = rawParts.map((part) => part.toLowerCase());
   const directories = new Set([
     "fixture",
     "fixtures",
@@ -4065,16 +4394,25 @@ function isTestFile(path, content = undefined) {
     if (!text.trim()) {
       return false;
     }
+    const { visible, phpDocBlocks } = inspectTestSource(path, text);
+    if (!visible.trim()) {
+      return false;
+    }
     return name.endsWith(".py")
-      ? PYTHON_TEST_CONTENT.test(text)
-      : TEST_CONTENT.test(text);
+      ? PYTHON_TEST_CONTENT.test(visible)
+      : (name.endsWith(".php") &&
+            phpDocBlocks.some(([start, end]) =>
+              /@test(?![A-Za-z0-9_])/i.test(text.slice(start, end)),
+            )) ||
+          TEST_CONTENT.test(visible);
   }
   if (
     name.startsWith("test_") ||
     /_test\.[^.]+$/.test(name) ||
     /\.(?:test|spec)\.[^.]+$/.test(name) ||
     /_spec\.rb$/.test(name) ||
-    name.endsWith(".bats")
+    name.endsWith(".bats") ||
+    (originalName.endsWith(".php") && /Tests?\.php$/.test(originalName))
   ) {
     return true;
   }

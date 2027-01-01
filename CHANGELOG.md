@@ -2,6 +2,25 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.4.35 - 2027-01-02
+
+- Redacted percent-encoded sensitive URL query keys while preserving existing
+  plaintext URL query redaction.
+- Hardened npm auth-token option boundaries, shell `+=` credential assignments,
+  sourceless sensitive `read` variables, and `chpasswd` or truthy
+  `passwd --stdin` pipeline sources.
+- Tightened verification evidence: empty Python test classes no longer count,
+  JavaScript regex literals hide embedded test markers, and PHP tests require a
+  real method, an `@test` docblock, or a case-correct test filename.
+- Escaped `::` in raw CLI `--json` output so evidence cannot form GitHub
+  workflow commands, while parsed JSON restores the original text.
+- Documented the recognized README support headings: `Support`, `Security`,
+  `Help`, `FAQ`/`FAQs`, and `Getting Help`.
+- Expanded verification to 254 Python tests (one host-specific skip) and 105
+  dependency-free Node tests; the self-audit remains 100/100.
+- Prepared with Codex/OpenAI assistance, with changes reviewed and verified
+  before release.
+
 ## 0.4.34 - 2027-01-02
 
 - Expanded URL credential redaction to Azure `code` parameters and traced

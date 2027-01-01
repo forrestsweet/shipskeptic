@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
+import { performance } from "node:perf_hooks";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -540,6 +541,23 @@ test("npm auth token settings redact outside npm commands", () => {
   }
 });
 
+test("npm auth token redaction respects option boundaries", () => {
+  assert.equal(
+    sanitizeEvidence(
+      "npm config set //registry.example.com/:_authToken fixture-token",
+      500,
+    ),
+    "npm config set //registry.example.com/:_authToken [REDACTED]",
+  );
+  for (const command of [
+    "npm config set safe_//registry.example.com/:_authToken fixture-token",
+    "npm config set https://registry.example.com/:_authToken fixture-token",
+    "npm config set //registry.example.com:443/:_authToken fixture-token",
+  ]) {
+    assert.equal(sanitizeEvidence(command, 500), command);
+  }
+});
+
 test("signed URL query values are redacted", () => {
   const cases = [
     ["curl 'https://example.invalid/?sv=1&sig=fixture-sig'", "fixture-sig"],
@@ -557,6 +575,48 @@ test("signed URL query values are redacted", () => {
     const output = sanitizeEvidence(command, 500);
     assert.doesNotMatch(output, new RegExp(secret));
     assert.match(output, /\[REDACTED\]/);
+  }
+});
+
+test("percent-encoded sensitive URL query keys are redacted", () => {
+  assert.equal(
+    sanitizeEvidence(
+      "curl 'https://example.invalid/?%74oken=fixture-encoded'",
+      500,
+    ),
+    "curl 'https://example.invalid/?%74oken=[REDACTED]'",
+  );
+  assert.equal(
+    sanitizeEvidence(
+      "curl 'https://example.invalid/?token=fixture-plain'",
+      500,
+    ),
+    "curl 'https://example.invalid/?token=[REDACTED]'",
+  );
+  assert.equal(
+    sanitizeEvidence(
+      "curl 'https://example.invalid/?%76iew=fixture-visible'",
+      500,
+    ),
+    "curl 'https://example.invalid/?%76iew=fixture-visible'",
+  );
+});
+
+test("chpasswd and passwd stdin options redact only sensitive forms", () => {
+  for (const command of [
+    "echo fixture-password | chpasswd",
+    "echo fixture-password | passwd --stdin",
+  ]) {
+    assert.equal(
+      sanitizeEvidence(command, 500),
+      "[REDACTED] | [REDACTED]",
+    );
+  }
+  for (const command of [
+    "echo fixture-password | passwd",
+    "echo fixture-password | passwd --stdin=false",
+  ]) {
+    assert.equal(sanitizeEvidence(command, 500), command);
   }
 });
 
@@ -953,7 +1013,7 @@ test("Markdown fences match markers and lengths and preserve info languages", ()
     "# hidden code\n" +
     "```\n";
 
-  assert.equal(VERSION, "0.4.34");
+  assert.equal(VERSION, "0.4.35");
   assert.deepEqual(markdownHeadings(markdown), ["Top", "Bottom"]);
   assert.deepEqual(fencedBlocks(markdown), [
     ["bash", "# hidden\n~~~\n# still hidden"],
@@ -1286,6 +1346,88 @@ test("test evidence excludes fixtures and support files and checks code content"
     }).status,
     "fail",
   );
+});
+
+test("Python test classes require a real test method", () => {
+  const assess = (source) =>
+    auditRepository({
+      files: ["tests/helper.py"],
+      contents: { "tests/helper.py": source },
+    }).signals.find((signal) => signal.id === "verification");
+
+  assert.equal(assess("class ExampleTest:\n    pass\n").status, "fail");
+  assert.equal(
+    assess(
+      "import unittest\n" +
+        "class ExampleTests(unittest.TestCase):\n" +
+        "    pass\n",
+    ).status,
+    "fail",
+  );
+  assert.equal(
+    assess(
+      "class ExampleTests:\n" +
+        "    def test_real(self):\n" +
+        "        pass\n",
+    ).status,
+    "pass",
+  );
+});
+
+test("JavaScript regex literals do not count as test evidence", () => {
+  const assess = (source) =>
+    auditRepository({
+      files: ["tests/helper.js"],
+      contents: { "tests/helper.js": source },
+    }).signals.find((signal) => signal.id === "verification");
+  const hidden = String.raw`
+    const bracket = /[/]test\(/gi;
+    const escaped = /test\/\(/g;
+  `;
+
+  assert.equal(assess(hidden).status, "fail");
+  assert.equal(
+    assess("const total = 10; const result = total / test();").status,
+    "pass",
+  );
+});
+
+test("PHP test evidence requires methods, docblocks, or test filenames", () => {
+  const assess = (source) =>
+    auditRepository({
+      files: ["src/ExampleTest.php"],
+      contents: { "src/ExampleTest.php": source },
+    }).signals.find((signal) => signal.id === "verification");
+
+  assert.equal(assess("class ExampleTest {}\n").status, "fail");
+  assert.equal(
+    assess(
+      "class ExampleTest { public function test_real() {} }\n",
+    ).status,
+    "pass",
+  );
+  assert.equal(
+    assess(
+      "class ExampleTest { /** @test */ public function works() {} }\n",
+    ).status,
+    "pass",
+  );
+});
+
+test("test marker parsing stays linear on trailing whitespace", () => {
+  const source = `def test_value${" ".repeat(200_000)}`;
+  const started = performance.now();
+  const report = auditRepository({
+    files: ["tests/helper.js"],
+    contents: { "tests/helper.js": source },
+  });
+  const elapsed = performance.now() - started;
+  const verification = report.signals.find(
+    (signal) => signal.id === "verification",
+  );
+
+  assert.equal(verification.status, "pass");
+  assert.ok(elapsed < 3_000, `expected linear scan, took ${elapsed}ms`);
 });
 
 test("TOML scanners track multiline values and reset at array tables", () => {
@@ -2433,7 +2575,7 @@ test("the public site exposes canonical, social, and crawler metadata", () => {
   assert.equal(application["@type"], "SoftwareApplication");
   assert.equal(application.url, canonical);
   assert.equal(application.image, socialImage);
-  assert.equal(application.softwareVersion, "0.4.34");
+  assert.equal(application.softwareVersion, "0.4.35");
   assert.match(robots, /^User-agent: \*$/m);
   assert.match(robots, /^Allow: \/$/m);
   assert.ok(robots.includes(`Sitemap: ${canonical}sitemap.xml`));
