@@ -2,6 +2,25 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.4.24 - 2027-01-01
+
+- Redacted literal OpenSSL `-k` passwords, Azure and Twine connection strings,
+  and complete `cargo login` and `snyk auth` arguments.
+- Connected xargs credential pipelines by comparing all replacement sentinels,
+  generated bounded per-reference shell sentinels with fail-closed fallback,
+  and handled `export LOGIN=...` and mixed credential variable references.
+- Kept `gh secret set` environment options sensitive, replaced quadratic
+  assignment-range lookup with ordered bounds, and capped shell variable
+  references at 4,096.
+- Restricted support and release evidence filenames to documentation
+  extensions, ignored Python string and comment test markers, decoded local
+  image paths strictly, and preserved specific `packed-refs` warnings for
+  unreadable, truncated, symlinked, and external gitdir metadata.
+- Pointed unsupported anchored-read errors to `references/rubric.md`.
+- Expanded verification to 203 Python tests and 91 dependency-free Node tests.
+- Prepared with Codex/OpenAI assistance, with changes reviewed and verified
+  before release.
+
 ## 0.4.23 - 2027-01-01
 
 - Kept password-stdin credential redaction connected across nested shell
