@@ -1,4 +1,4 @@
-export const VERSION = "0.4.29";
+export const VERSION = "0.4.30";
 export const MAX_TEXT_BYTES = 262_144;
 
 const README_NAMES = new Set([
@@ -4936,13 +4936,32 @@ function nonemptyObjectFields(data, fields) {
   );
 }
 
-function tomlHasNonemptyField(text, field, sections = null) {
+const SUPPORT_URL_KEY =
+  /^(?:issues?|bugs?|bug[-_ ]?tracker|issue[-_ ]?tracker|support|security|help|contact|forum|chat)$/i;
+const SUPPORT_TOML_SECTIONS = new Set(["project.urls", "tool.poetry.urls"]);
+
+function tomlKeyName(rawKey) {
+  const key = String(rawKey ?? "").trim();
+  if (key.length >= 2 && key.startsWith('"') && key.endsWith('"')) {
+    try {
+      const decoded = JSON.parse(key);
+      return typeof decoded === "string" ? decoded : key.slice(1, -1);
+    } catch {
+      return key.slice(1, -1);
+    }
+  }
+  if (key.length >= 2 && key.startsWith("'") && key.endsWith("'")) {
+    return key.slice(1, -1);
+  }
+  return key;
+}
+
+function findTomlNonemptyField(text, sections, matchesKey) {
   const lines = String(text ?? "").split(/\r?\n/);
-  const escaped = field.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const pattern = new RegExp(`^[ \\t]*${escaped}[ \\t]*=[ \\t]*(.*)$`);
   const sectionPattern = /^[ \t]*\[([^\[\]]+)\][ \t]*(?:#.*)?$/;
   const arraySectionPattern =
     /^[ \t]*\[\[([^\[\]]+)\]\][ \t]*(?:#.*)?$/;
+  const assignmentPattern = /^[ \t]*([^=]+?)[ \t]*=[ \t]*(.*)$/;
   let currentSection = "";
   let multilineDelimiter = null;
   for (let index = 0; index < lines.length; index += 1) {
@@ -4953,9 +4972,9 @@ function tomlHasNonemptyField(text, field, sections = null) {
       continue;
     }
 
-    const assignment = /^[ \t]*[^=]+?[ \t]*=[ \t]*(.*)$/.exec(lines[index]);
+    const assignment = assignmentPattern.exec(lines[index]);
     if (assignment) {
-      const assignedValue = assignment[1];
+      const assignedValue = assignment[2];
       if (
         assignedValue.startsWith('"""') ||
         assignedValue.startsWith("'''")
@@ -4977,14 +4996,18 @@ function tomlHasNonemptyField(text, field, sections = null) {
       currentSection = section[1].trim().toLowerCase();
       continue;
     }
-    const match = pattern.exec(lines[index]);
+    const match = assignmentPattern.exec(lines[index]);
     if (
       !match ||
       (sections !== null && !sections.has(currentSection))
     ) {
       continue;
     }
-    const raw = match[1].replace(/^[ \t]+/, "");
+    const field = tomlKeyName(match[1]);
+    if (!matchesKey(field)) {
+      continue;
+    }
+    const raw = match[2].replace(/^[ \t]+/, "");
     if (raw.startsWith('"""') || raw.startsWith("'''")) {
       const delimiter = raw.slice(0, 3);
       const remainder = raw.slice(3);
@@ -5013,7 +5036,7 @@ function tomlHasNonemptyField(text, field, sections = null) {
       }
       multilineDelimiter = null;
       if (value.trim()) {
-        return true;
+        return [currentSection, field];
       }
     } else if (raw.startsWith('"')) {
       let escapedQuote = false;
@@ -5031,7 +5054,7 @@ function tomlHasNonemptyField(text, field, sections = null) {
             value = fragment.slice(1, -1);
           }
           if (typeof value === "string" && value.trim()) {
-            return true;
+            return [currentSection, field];
           }
           break;
         }
@@ -5039,16 +5062,91 @@ function tomlHasNonemptyField(text, field, sections = null) {
     } else if (raw.startsWith("'")) {
       const closing = raw.indexOf("'", 1);
       if (closing >= 0 && raw.slice(1, closing).trim()) {
-        return true;
+        return [currentSection, field];
       }
     }
   }
-  return false;
+  return null;
+}
+
+function tomlHasNonemptyField(text, field, sections = null) {
+  return (
+    findTomlNonemptyField(text, sections, (found) => found === field) !==
+    null
+  );
 }
 
 function exactFile(files, name) {
   const target = name.toLowerCase();
   return files.find((path) => path.toLowerCase() === target);
+}
+
+function manifestSupportEvidence(files, index) {
+  const pyproject = exactFile(files, "pyproject.toml");
+  if (pyproject) {
+    const found = findTomlNonemptyField(
+      readText(index, pyproject),
+      SUPPORT_TOML_SECTIONS,
+      (field) => SUPPORT_URL_KEY.test(field),
+    );
+    if (found) {
+      return `${pyproject}: ${found[0]} ${found[1]}`;
+    }
+  }
+
+  const packageJson = exactFile(files, "package.json");
+  if (packageJson) {
+    let data = null;
+    try {
+      data = JSON.parse(readText(index, packageJson));
+    } catch {
+      // Malformed JSON cannot provide a support route.
+    }
+    if (data !== null && typeof data === "object" && !Array.isArray(data)) {
+      const bugs = data.bugs;
+      if (nonemptyString(bugs)) {
+        return `${packageJson}: bugs`;
+      }
+      if (bugs !== null && typeof bugs === "object" && !Array.isArray(bugs)) {
+        for (const field of ["url", "email"]) {
+          if (nonemptyString(bugs[field])) {
+            return `${packageJson}: bugs.${field}`;
+          }
+        }
+      }
+    }
+  }
+
+  const composerJson = exactFile(files, "composer.json");
+  if (composerJson) {
+    let data = null;
+    try {
+      data = JSON.parse(readText(index, composerJson));
+    } catch {
+      // Malformed JSON cannot provide a support route.
+    }
+    if (data !== null && typeof data === "object" && !Array.isArray(data)) {
+      const support = data.support;
+      if (
+        support !== null &&
+        typeof support === "object" &&
+        !Array.isArray(support)
+      ) {
+        for (const field of [
+          "issues",
+          "security",
+          "forum",
+          "chat",
+          "email",
+        ]) {
+          if (nonemptyString(support[field])) {
+            return `${composerJson}: support.${field}`;
+          }
+        }
+      }
+    }
+  }
+  return "";
 }
 
 function isNestedManifestPath(path) {
@@ -5636,12 +5734,14 @@ export function auditRepository({ files, contents, target = "public repository" 
   const issueTemplate = firstMatch(normalizedFiles, (path) =>
     /^\.github\/issue_template\//i.test(path),
   );
+  const manifestSupport = manifestSupportEvidence(normalizedFiles, index);
   const supportSection = headings.some((heading) =>
     /\b(?:security|support|help|faqs?|getting help)\b/i.test(heading),
   );
   const supportEvidence =
     supportFile ||
     issueTemplate ||
+    manifestSupport ||
     (supportSection ? `${readme}: support/security section` : "");
   if (supportEvidence) {
     add(

@@ -2,6 +2,20 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.4.30 - 2027-01-01
+
+- Recognized explicit support links in `pyproject.toml` URL tables,
+  `package.json` `bugs` fields, and `composer.json` `support` fields as
+  evidence for the support and security route check.
+- Reported only the manifest path and matching section or field name, never
+  the URL value, so links containing credentials or tokens cannot leak into
+  reports.
+- Kept the Python scanner and browser preview behavior aligned and collected
+  root `composer.json` files in the browser preview.
+- Expanded verification to 223 Python tests and 97 dependency-free Node tests.
+- Prepared with Codex/OpenAI assistance, with changes reviewed and verified
+  before release.
+
 ## 0.4.29 - 2027-01-01
 
 - Redacted additional command-specific credentials, including `ssh-keygen -P`,

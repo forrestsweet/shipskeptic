@@ -65,11 +65,11 @@ python3 -m unittest discover -s tests -v
 node --test tests/site.test.mjs
 ```
 
-The 221-test Python suite covers the local scanner, CLI, GitHub Action,
+The 223-test Python suite covers the local scanner, CLI, GitHub Action,
 redaction, and fixtures. CI runs it on Ubuntu Python 3.9-3.13 and runs the
 platform-independent subset plus native fail-closed checks on Windows Python
 3.13; tests that require POSIX root-anchored reads are skipped there. The
-95-test Node suite covers the browser audit engine, latest-request
+97-test Node suite covers the browser audit engine, latest-request
 coordination, and GitHub API client with mocked responses; it needs Node.js 20
 or newer and no packages.
 
@@ -94,7 +94,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: shipskeptic
-        uses: forrestsweet/shipskeptic@v0.4.29
+        uses: forrestsweet/shipskeptic@v0.4.30
         with:
           path: "."
           min-score: 90
@@ -146,6 +146,11 @@ Nested metadata files are ignored for scoring unless they are an explicit
 `.plugin/plugin.json`, or `.claude-plugin/plugin.json` path. When no supported
 root manifest exists, the report names how many nested manifests were ignored
 and the first such path so the suggested fix is actionable.
+
+The support route also accepts explicit manifest destinations: `project.urls`
+or `tool.poetry.urls` fields such as `Issues` in `pyproject.toml`, `bugs` in
+`package.json`, and `support` fields in `composer.json`. The report names only
+the manifest and matching section or field, never the URL itself.
 
 Read the full [rubric](skills/shipskeptic/references/rubric.md) for
 partial-credit rules and the P0/P1/P2 interpretation used by a reviewer.

@@ -917,7 +917,7 @@ test("Markdown fences match markers and lengths and preserve info languages", ()
     "# hidden code\n" +
     "```\n";
 
-  assert.equal(VERSION, "0.4.29");
+  assert.equal(VERSION, "0.4.30");
   assert.deepEqual(markdownHeadings(markdown), ["Top", "Bottom"]);
   assert.deepEqual(fencedBlocks(markdown), [
     ["bash", "# hidden\n~~~\n# still hidden"],
@@ -1878,6 +1878,94 @@ test("support headings use word boundaries", () => {
   }
 });
 
+test("manifest support routes pass without exposing their URLs", () => {
+  const cases = [
+    [
+      "pyproject.toml",
+      '[project]\nname = "demo"\ndescription = "Demo package."\n\n' +
+        "[project.urls]\n" +
+        '"Issue Tracker" = "https://example.invalid/issues?token=py-secret"\n',
+      "pyproject.toml: project.urls Issue Tracker",
+      "py-secret",
+    ],
+    [
+      "package.json",
+      JSON.stringify({
+        name: "demo",
+        description: "Demo package.",
+        bugs: {
+          url: "https://example.invalid/issues?token=js-secret",
+        },
+      }),
+      "package.json: bugs.url",
+      "js-secret",
+    ],
+    [
+      "composer.json",
+      JSON.stringify({
+        name: "vendor/demo",
+        description: "Demo package.",
+        support: {
+          security: "https://example.invalid/security?token=php-secret",
+        },
+      }),
+      "composer.json: support.security",
+      "php-secret",
+    ],
+  ];
+  for (const [manifest, content, expected, secret] of cases) {
+    const report = auditRepository({
+      files: ["README.md", manifest],
+      contents: {
+        "README.md":
+          "# Demo\n\nA project README without a dedicated support section.\n",
+        [manifest]: content,
+      },
+    });
+    const support = report.signals.find((signal) => signal.id === "support");
+
+    assert.equal(support.status, "pass", manifest);
+    assert.equal(support.points, 6, manifest);
+    assert.equal(support.evidence, expected, manifest);
+    assert.ok(!support.evidence.includes(secret), manifest);
+  }
+});
+
+test("unrelated manifest URLs and fake TOML tables do not satisfy support", () => {
+  const cases = [
+    [
+      "pyproject.toml",
+      '[project]\nname = "demo"\ndescription = "Demo package."\n\n' +
+        '[project.urls]\nHomepage = "https://example.invalid"\n',
+    ],
+    [
+      "pyproject.toml",
+      '[project]\nnotes = """\n[project.urls]\n' +
+        'Support = "https://example.invalid/help"\n"""\n',
+    ],
+    ["package.json", '{"name": "demo", "bugs": {}}\n'],
+    [
+      "composer.json",
+      '{"name": "vendor/demo", "support": {"source": ' +
+        '"https://example.invalid/source"}}\n',
+    ],
+  ];
+  for (const [manifest, content] of cases) {
+    const report = auditRepository({
+      files: ["README.md", manifest],
+      contents: {
+        "README.md":
+          "# Demo\n\nA project README without a support route.\n",
+        [manifest]: content,
+      },
+    });
+    const support = report.signals.find((signal) => signal.id === "support");
+
+    assert.equal(support.status, "fail", manifest);
+    assert.equal(support.points, 0, manifest);
+  }
+});
+
 test("TOML metadata requires accepted sections and deep JSON does not crash", () => {
   const emptyDescription = auditRepository({
     files: ["pyproject.toml"],
@@ -2021,8 +2109,10 @@ test("content selection reads relevant files and caps workflow reads", () => {
     ".github/workflows/archive/old.yml",
     "CHANGELOG.md",
     "CONTRIBUTING.md",
+    "composer.json",
     "examples/LICENSE",
     "examples/SKILL.md",
+    "examples/composer.json",
     "LICENSE",
     "LICENSE-THIRD-PARTY.txt",
     "README.md",
@@ -2037,7 +2127,9 @@ test("content selection reads relevant files and caps workflow reads", () => {
   assert.ok(!selected.paths.includes("LICENSE-THIRD-PARTY.txt"));
   assert.ok(selected.paths.includes("SKILL.md"));
   assert.ok(selected.paths.includes("package.json"));
+  assert.ok(selected.paths.includes("composer.json"));
   assert.ok(!selected.paths.includes("site/package.json"));
+  assert.ok(!selected.paths.includes("examples/composer.json"));
   assert.ok(!selected.paths.includes("examples/SKILL.md"));
   assert.ok(!selected.paths.includes("examples/LICENSE"));
   assert.ok(!selected.paths.includes(".github/workflows/archive/old.yml"));
@@ -2299,7 +2391,7 @@ test("the public site exposes canonical, social, and crawler metadata", () => {
   assert.equal(application["@type"], "SoftwareApplication");
   assert.equal(application.url, canonical);
   assert.equal(application.image, socialImage);
-  assert.equal(application.softwareVersion, "0.4.29");
+  assert.equal(application.softwareVersion, "0.4.30");
   assert.match(robots, /^User-agent: \*$/m);
   assert.match(robots, /^Allow: \/$/m);
   assert.ok(robots.includes(`Sitemap: ${canonical}sitemap.xml`));

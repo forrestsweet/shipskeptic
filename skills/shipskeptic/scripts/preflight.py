@@ -30,7 +30,7 @@ from typing import Callable, Iterable, Optional, Union
 from urllib.parse import unquote, urlsplit
 
 
-VERSION = "0.4.29"
+VERSION = "0.4.30"
 MAX_TEXT_BYTES = 512_000
 MAX_SHELL_DEPTH = 32
 SKIP_DIRS = {
@@ -6244,9 +6244,33 @@ def _toml_assignment(line: str) -> Optional[tuple[str, str]]:
     return key, stripped[equals + 1 :].lstrip(" \t")
 
 
-def toml_has_nonempty_field(
-    text: str, field: str, sections: Optional[set[str]] = None
-) -> bool:
+SUPPORT_URL_KEY = re.compile(
+    r"(?:issues?|bugs?|bug[-_ ]?tracker|issue[-_ ]?tracker|"
+    r"support|security|help|contact|forum|chat)",
+    re.IGNORECASE,
+)
+SUPPORT_TOML_SECTIONS = {"project.urls", "tool.poetry.urls"}
+
+
+def _toml_key_name(raw_key: str) -> str:
+    key = raw_key.strip()
+    if len(key) >= 2 and key[0] == key[-1] == '"':
+        try:
+            decoded = json.loads(key)
+            if isinstance(decoded, str):
+                return decoded
+        except (ValueError, RecursionError):
+            return key[1:-1]
+    if len(key) >= 2 and key[0] == key[-1] == "'":
+        return key[1:-1]
+    return key
+
+
+def _find_toml_nonempty_field(
+    text: str,
+    sections: Optional[set[str]],
+    matches_key: Callable[[str], bool],
+) -> Optional[tuple[str, str]]:
     lines = text.splitlines()
     section_pattern = re.compile(r"^[ \t]*\[([^\[\]]+)\][ \t]*(?:#.*)?$")
     array_section_pattern = re.compile(
@@ -6283,9 +6307,12 @@ def toml_has_nonempty_field(
             continue
         if (
             assignment is None
-            or assignment[0] != field
             or (sections is not None and current_section not in sections)
         ):
+            index += 1
+            continue
+        field = _toml_key_name(assignment[0])
+        if not matches_key(field):
             index += 1
             continue
         raw = assignment[1]
@@ -6313,7 +6340,7 @@ def toml_has_nonempty_field(
                 value = "\n".join(parts)
             multiline_delimiter = None
             if value.strip():
-                return True
+                return current_section, field
         elif raw.startswith('"'):
             escaped = False
             closing = None
@@ -6332,13 +6359,74 @@ def toml_has_nonempty_field(
                 except (ValueError, RecursionError):
                     value = fragment[1:-1]
                 if isinstance(value, str) and value.strip():
-                    return True
+                    return current_section, field
         elif raw.startswith("'"):
             closing = raw.find("'", 1)
             if closing >= 0 and raw[1:closing].strip():
-                return True
+                return current_section, field
         index += 1
-    return False
+    return None
+
+
+def toml_has_nonempty_field(
+    text: str, field: str, sections: Optional[set[str]] = None
+) -> bool:
+    return (
+        _find_toml_nonempty_field(
+            text,
+            sections,
+            lambda found: found == field,
+        )
+        is not None
+    )
+
+
+def manifest_support_evidence(
+    root: Path,
+    files: list[str],
+    reader: Callable[[Path, str], str] = read_text,
+) -> str:
+    pyproject = exact_file(files, "pyproject.toml")
+    if pyproject:
+        found = _find_toml_nonempty_field(
+            reader(root, pyproject),
+            SUPPORT_TOML_SECTIONS,
+            lambda key: SUPPORT_URL_KEY.fullmatch(key) is not None,
+        )
+        if found:
+            section, field = found
+            return f"{pyproject}: {section} {field}"
+
+    package_json = exact_file(files, "package.json")
+    if package_json:
+        try:
+            data = json.loads(reader(root, package_json))
+        except (ValueError, TypeError, AttributeError, RecursionError):
+            data = None
+        if isinstance(data, dict):
+            bugs = data.get("bugs")
+            if isinstance(bugs, str) and bugs.strip():
+                return f"{package_json}: bugs"
+            if isinstance(bugs, dict):
+                for field in ("url", "email"):
+                    value = bugs.get(field)
+                    if isinstance(value, str) and value.strip():
+                        return f"{package_json}: bugs.{field}"
+
+    composer_json = exact_file(files, "composer.json")
+    if composer_json:
+        try:
+            data = json.loads(reader(root, composer_json))
+        except (ValueError, TypeError, AttributeError, RecursionError):
+            data = None
+        if isinstance(data, dict):
+            support = data.get("support")
+            if isinstance(support, dict):
+                for field in ("issues", "security", "forum", "chat", "email"):
+                    value = support.get(field)
+                    if isinstance(value, str) and value.strip():
+                        return f"{composer_json}: support.{field}"
+    return ""
 
 
 def exact_file(files: Iterable[str], name: str) -> Optional[str]:
@@ -7427,11 +7515,21 @@ def _scan_pinned(root: Path, root_descriptor: int) -> dict:
     # 11. Support and security (6)
     support_file = first_match(files, is_support_policy_path)
     issue_template = first_match(files, lambda p: p.lower().startswith(".github/issue_template/"))
+    manifest_support = manifest_support_evidence(
+        root,
+        files,
+        reader=lambda _root, path: read(path),
+    )
     support_section = any(
         re.search(r"(?i)\b(?:security|support|help|faqs?|getting help)\b", h)
         for h in headings
     )
-    support_evidence = support_file or issue_template or (f"{readme}: support/security section" if support_section else "")
+    support_evidence = (
+        support_file
+        or issue_template
+        or manifest_support
+        or (f"{readme}: support/security section" if support_section else "")
+    )
     if support_evidence:
         add("support", "Trust", "Support and security route", "pass", 6, 6, support_evidence, "")
     else:

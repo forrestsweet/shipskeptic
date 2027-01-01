@@ -2987,6 +2987,110 @@ Requires ``python 3.9`` or later.
                 self.assertEqual(support["status"], expected)
 
     @requires_anchored_reads
+    def test_manifest_support_routes_are_recognized_without_leaking_urls(
+        self,
+    ) -> None:
+        cases = (
+            (
+                "pyproject.toml",
+                '[project]\nname = "demo"\ndescription = "Demo package."\n\n'
+                '[project.urls]\n'
+                '"Issue Tracker" = "https://example.invalid/issues?token=py-secret"\n',
+                "pyproject.toml: project.urls Issue Tracker",
+                "py-secret",
+            ),
+            (
+                "package.json",
+                json.dumps(
+                    {
+                        "name": "demo",
+                        "description": "Demo package.",
+                        "bugs": {
+                            "url": "https://example.invalid/issues?token=js-secret"
+                        },
+                    }
+                ),
+                "package.json: bugs.url",
+                "js-secret",
+            ),
+            (
+                "composer.json",
+                json.dumps(
+                    {
+                        "name": "vendor/demo",
+                        "description": "Demo package.",
+                        "support": {
+                            "security": "https://example.invalid/security?token=php-secret"
+                        },
+                    }
+                ),
+                "composer.json: support.security",
+                "php-secret",
+            ),
+        )
+        for manifest, content, expected, secret in cases:
+            with self.subTest(manifest=manifest), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                write(
+                    root,
+                    "README.md",
+                    "# Demo\n\nA project README without a dedicated support section.\n",
+                )
+                write(root, manifest, content)
+                report = preflight.scan(root)
+
+                support = next(
+                    signal
+                    for signal in report["signals"]
+                    if signal["id"] == "support"
+                )
+                self.assertEqual(support["status"], "pass")
+                self.assertEqual(support["points"], 6)
+                self.assertEqual(support["evidence"], expected)
+                self.assertNotIn(secret, support["evidence"])
+
+    @requires_anchored_reads
+    def test_manifest_support_detection_rejects_unrelated_fields_and_fake_tables(
+        self,
+    ) -> None:
+        cases = (
+            (
+                "pyproject.toml",
+                '[project]\nname = "demo"\ndescription = "Demo package."\n\n'
+                '[project.urls]\nHomepage = "https://example.invalid"\n',
+            ),
+            (
+                "pyproject.toml",
+                '[project]\nnotes = """\n'
+                '[project.urls]\nSupport = "https://example.invalid/help"\n"""\n',
+            ),
+            ("package.json", '{"name": "demo", "bugs": {}}\n'),
+            (
+                "composer.json",
+                '{"name": "vendor/demo", "support": {"source": '
+                '"https://example.invalid/source"}}\n',
+            ),
+        )
+        for manifest, content in cases:
+            with self.subTest(manifest=manifest, content=content), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                write(
+                    root,
+                    "README.md",
+                    "# Demo\n\nA project README without a support route.\n",
+                )
+                write(root, manifest, content)
+                report = preflight.scan(root)
+
+                support = next(
+                    signal
+                    for signal in report["signals"]
+                    if signal["id"] == "support"
+                )
+                self.assertEqual(support["status"], "fail")
+                self.assertEqual(support["points"], 0)
+
+    @requires_anchored_reads
     def test_contributors_heading_does_not_credit_contribution_path(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

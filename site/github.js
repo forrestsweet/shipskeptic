@@ -15,6 +15,7 @@ const MANIFEST_NAMES = new Set([
   "package.json",
   "pyproject.toml",
   "cargo.toml",
+  "composer.json",
   "plugin.json",
   ".codex-plugin/plugin.json",
   "setup.cfg",
