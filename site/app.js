@@ -9,6 +9,7 @@ import {
   SAMPLE_ANALYSIS,
   SAMPLE_TARGET,
 } from "./sample.js";
+import { createLatestRequestController } from "./request.js";
 
 const form = document.querySelector("#repository-form");
 const input = document.querySelector("#repository-input");
@@ -37,7 +38,7 @@ const warningsBlock = document.querySelector("#warnings-block");
 const copyReportButton = document.querySelector("#copy-report");
 const copyLinkButton = document.querySelector("#copy-link");
 
-let activeRequest = null;
+const requests = createLatestRequestController();
 let currentReport = null;
 let currentMarkdown = "";
 let currentShareUrl = "";
@@ -69,6 +70,12 @@ function setError(title, message) {
   errorMessage.textContent = message;
   document.title = "Could not analyze repository - ShipSkeptic";
   showState("error");
+}
+
+function cancelActiveRequest() {
+  requests.cancel();
+  submitButton.disabled = false;
+  submitButton.textContent = "Analyze";
 }
 
 function linkForTarget(target) {
@@ -216,12 +223,7 @@ function renderResults(report, analysis, target, { example = false } = {}) {
 }
 
 function loadExample({ updateUrl = true } = {}) {
-  if (activeRequest) {
-    activeRequest.abort();
-    activeRequest = null;
-  }
-  submitButton.disabled = false;
-  submitButton.textContent = "Analyze";
+  cancelActiveRequest();
   input.value = "";
 
   if (updateUrl) {
@@ -267,6 +269,8 @@ function errorMessageFor(error) {
 }
 
 async function analyze(rawTarget, { updateUrl = true } = {}) {
+  cancelActiveRequest();
+
   let target;
   try {
     target = parseRepositoryTarget(rawTarget);
@@ -276,10 +280,7 @@ async function analyze(rawTarget, { updateUrl = true } = {}) {
     return;
   }
 
-  if (activeRequest) {
-    activeRequest.abort();
-  }
-  activeRequest = new AbortController();
+  const request = requests.begin();
   submitButton.disabled = true;
   submitButton.textContent = "Analyzing...";
   input.value = target.fullName;
@@ -297,9 +298,16 @@ async function analyze(rawTarget, { updateUrl = true } = {}) {
       owner: target.owner,
       repo: target.repo,
       fetchImpl: window.fetch.bind(window),
-      signal: activeRequest.signal,
-      onStage: setLoading,
+      signal: request.signal,
+      onStage: (message) => {
+        if (requests.isCurrent(request)) {
+          setLoading(message);
+        }
+      },
     });
+    if (!requests.isCurrent(request)) {
+      return;
+    }
     setLoading("Scoring 13 visible launch signals...");
     const report = auditRepository({
       files: analysis.files,
@@ -309,12 +317,14 @@ async function analyze(rawTarget, { updateUrl = true } = {}) {
     renderResults(report, analysis, target);
     document.title = `${report.score}/100 - ${target.fullName} - ShipSkeptic`;
   } catch (error) {
-    if (error?.name !== "AbortError") {
+    if (error?.name !== "AbortError" && requests.isCurrent(request)) {
       setError(errorTitleFor(error), errorMessageFor(error));
     }
   } finally {
-    submitButton.disabled = false;
-    submitButton.textContent = "Analyze";
+    if (requests.finish(request)) {
+      submitButton.disabled = false;
+      submitButton.textContent = "Analyze";
+    }
   }
 }
 

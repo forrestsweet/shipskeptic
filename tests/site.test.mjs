@@ -23,6 +23,7 @@ import {
   loadPublicRepository,
   selectContentPaths,
 } from "../site/github.js";
+import { createLatestRequestController } from "../site/request.js";
 import { SAMPLE_ANALYSIS, SAMPLE_TARGET } from "../site/sample.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -915,7 +916,7 @@ test("Markdown fences match markers and lengths and preserve info languages", ()
     "# hidden code\n" +
     "```\n";
 
-  assert.equal(VERSION, "0.4.25");
+  assert.equal(VERSION, "0.4.26");
   assert.deepEqual(markdownHeadings(markdown), ["Top", "Bottom"]);
   assert.deepEqual(fencedBlocks(markdown), [
     ["bash", "# hidden\n~~~\n# still hidden"],
@@ -2200,7 +2201,7 @@ test("the public site exposes canonical, social, and crawler metadata", () => {
   assert.equal(application["@type"], "SoftwareApplication");
   assert.equal(application.url, canonical);
   assert.equal(application.image, socialImage);
-  assert.equal(application.softwareVersion, "0.4.25");
+  assert.equal(application.softwareVersion, "0.4.26");
   assert.match(robots, /^User-agent: \*$/m);
   assert.match(robots, /^Allow: \/$/m);
   assert.ok(robots.includes(`Sitemap: ${canonical}sitemap.xml`));
@@ -2246,6 +2247,49 @@ test("the public site offers the bundled example without the API", () => {
   assert.match(html, /id="load-example"/);
   assert.match(app, /query\.get\("example"\) === "1"/);
   assert.match(app, /No GitHub API request was made\./);
+});
+
+test("latest request controller aborts superseded and cancelled requests", () => {
+  class FakeController {
+    aborted = false;
+
+    abort() {
+      this.aborted = true;
+    }
+  }
+
+  const requests = createLatestRequestController(FakeController);
+  const first = requests.begin();
+  const second = requests.begin();
+
+  assert.equal(first.aborted, true);
+  assert.equal(second.aborted, false);
+  assert.equal(requests.isCurrent(first), false);
+  assert.equal(requests.isCurrent(second), true);
+
+  requests.cancel();
+  assert.equal(second.aborted, true);
+  assert.equal(requests.isCurrent(second), false);
+});
+
+test("finishing stale requests never clears or controls the latest request", () => {
+  class FakeController {
+    aborted = false;
+
+    abort() {
+      this.aborted = true;
+    }
+  }
+
+  const requests = createLatestRequestController(FakeController);
+  const first = requests.begin();
+  const second = requests.begin();
+
+  assert.equal(requests.finish(first), false);
+  assert.equal(requests.isCurrent(second), true);
+  assert.equal(requests.finish(second), true);
+  assert.equal(requests.isCurrent(second), false);
+  assert.equal(requests.finish(second), false);
 });
 
 test("README security boundary matches the subprocess-free scanner", () => {

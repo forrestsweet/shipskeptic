@@ -2,6 +2,17 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.4.26 - 2027-01-01
+
+- Bound the browser preview to the latest initiated analysis. A new analysis,
+  bundled example, or invalid replacement input now cancels and ignores older
+  work instead of letting stale results, errors, loading text, or button state
+  overwrite the current interaction.
+- Added dependency-free tests for superseding, cancellation, and stale-request
+  completion, bringing the Node suite to 93 tests.
+- Prepared with Codex/OpenAI assistance, with changes reviewed and verified
+  before release.
+
 ## 0.4.25 - 2027-01-01
 
 - Avoided a redundant command-segmentation pass when substitution redaction
