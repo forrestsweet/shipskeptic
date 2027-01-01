@@ -1,4 +1,4 @@
-export const VERSION = "0.4.27";
+export const VERSION = "0.4.28";
 export const MAX_TEXT_BYTES = 262_144;
 
 const README_NAMES = new Set([
@@ -500,6 +500,90 @@ function markdownFencedLineRanges(text) {
   return ranges;
 }
 
+function rangeLineSet(ranges) {
+  const lines = new Set();
+  for (const [start, end] of ranges) {
+    for (let index = start; index < end; index += 1) {
+      lines.add(index);
+    }
+  }
+  return lines;
+}
+
+function markdownIndentedBlockRecords(text, excludedLines = new Set()) {
+  const lines = normalizedNewlines(text).split("\n");
+  const records = [];
+  let paragraphOpen = false;
+  let index = 0;
+  while (index < lines.length) {
+    if (excludedLines.has(index)) {
+      paragraphOpen = false;
+      index += 1;
+      continue;
+    }
+    const line = lines[index];
+    if (!line.trim()) {
+      paragraphOpen = false;
+      index += 1;
+      continue;
+    }
+    if (indentWidth(line) >= 4) {
+      if (paragraphOpen) {
+        index += 1;
+        continue;
+      }
+      const start = index;
+      const body = [];
+      while (index < lines.length && !excludedLines.has(index)) {
+        const candidate = lines[index];
+        if (!candidate.trim()) {
+          body.push("");
+          index += 1;
+          continue;
+        }
+        const expanded = expandTabs(candidate);
+        const width = expanded.length - expanded.replace(/^ +/, "").length;
+        if (width < 4) {
+          break;
+        }
+        body.push(expanded.slice(4));
+        index += 1;
+      }
+      while (body.length && !body[body.length - 1].trim()) {
+        body.pop();
+      }
+      if (body.length) {
+        records.push([start, index, "", body.join("\n")]);
+      }
+      paragraphOpen = false;
+      continue;
+    }
+    if (
+      parseAtxHeading(line) !== null ||
+      MARKDOWN_SETEXT_UNDERLINE.test(line) ||
+      MARKDOWN_THEMATIC_BREAK.test(line)
+    ) {
+      paragraphOpen = false;
+    } else {
+      paragraphOpen = true;
+    }
+    index += 1;
+  }
+  return records;
+}
+
+function markdownCodeLineRanges(text) {
+  const fencedRanges = markdownFencedLineRanges(text);
+  const indented = markdownIndentedBlockRecords(
+    text,
+    rangeLineSet(fencedRanges),
+  );
+  return [
+    ...fencedRanges,
+    ...indented.map(([start, end]) => [start, end]),
+  ].sort((left, right) => left[0] - right[0] || left[1] - right[1]);
+}
+
 function lineMask(text, ranges) {
   const mask = new Uint8Array(text.length);
   const starts = [0];
@@ -563,7 +647,7 @@ function markInlineCodeSpans(text, mask) {
 }
 
 function readmeCodeMask(text) {
-  const ranges = markdownFencedLineRanges(text);
+  const ranges = markdownCodeLineRanges(text);
   for (const record of rstCodeBlockRecords(text)) {
     ranges.push([record[0], record[1]]);
   }
@@ -711,6 +795,17 @@ function markdownFencedBlockRecords(text) {
   return records;
 }
 
+function markdownCodeBlockRecords(text) {
+  const fencedRanges = markdownFencedLineRanges(text);
+  const indented = markdownIndentedBlockRecords(
+    text,
+    rangeLineSet(fencedRanges),
+  );
+  return [...markdownFencedBlockRecords(text), ...indented].sort(
+    (left, right) => left[0] - right[0] || left[1] - right[1],
+  );
+}
+
 function markdownSetextTitle(line) {
   if (line.startsWith("\t") || line.startsWith("    ")) {
     return null;
@@ -784,6 +879,13 @@ export function fencedBlocks(text) {
   return markdownFencedBlockRecords(visibleReadme(text)).map(
     (record) => [record[2], record[3]],
   );
+}
+
+export function markdownCodeBlocks(text) {
+  return markdownCodeBlockRecords(visibleReadme(text)).map((record) => [
+    record[2],
+    record[3],
+  ]);
 }
 
 const RST_ADORNMENT = /^([ \t]*)([=~\-^_*+#<>`:'"])\2{1,}[ \t]*$/;
@@ -1117,22 +1219,14 @@ export function firstParagraph(text) {
       headingLines.add(index);
     }
   }
+  const codeLines = rangeLineSet(markdownCodeLineRanges(visible));
   const paragraph = [];
-  let fence = null;
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index];
-    if (fence !== null) {
-      if (markdownFenceCloses(line, fence[0], fence[1])) {
-        fence = null;
-      }
-      continue;
-    }
-    const opening = markdownFenceOpen(line);
-    if (opening !== null) {
+    if (codeLines.has(index)) {
       if (paragraph.length) {
         break;
       }
-      fence = [opening[0], opening[1]];
       continue;
     }
     const stripped = line.trim();
@@ -4038,7 +4132,7 @@ function markdownQuickstartBlockSections(text) {
   text = visibleReadme(text);
   const lines = normalizedLines(text);
   const headings = markdownHeadingRecords(text);
-  const blocks = markdownFencedBlockRecords(text);
+  const blocks = markdownCodeBlockRecords(text);
   const sections = [];
   for (
     let headingIndex = 0;
@@ -4359,6 +4453,57 @@ function hasNonBadgeVisual(text, files) {
   return false;
 }
 
+const PROOF_MEDIA_EXTENSIONS =
+  /\.(?:png|jpe?g|gif|webp|svg|mp4|webm)$/i;
+const PROOF_HTML_INTERNAL_SEGMENTS = new Set([
+  "_templates",
+  "_static",
+  "_build",
+  "_site",
+  "templates",
+  "themes",
+  "layouts",
+  "partials",
+  "includes",
+  "build",
+  "dist",
+  "node_modules",
+]);
+const PROOF_HTML_DEMO_TOKENS = new Set([
+  "demo",
+  "example",
+  "examples",
+  "playground",
+  "preview",
+  "sample",
+  "samples",
+]);
+
+function isProofAssetPath(path) {
+  const lowered = cleanPath(path).toLowerCase();
+  if (!/^(?:examples|assets|docs)\//.test(lowered)) {
+    return false;
+  }
+  if (PROOF_MEDIA_EXTENSIONS.test(lowered)) {
+    return true;
+  }
+  if (!lowered.endsWith(".html")) {
+    return false;
+  }
+  const segments = lowered.split("/").filter(Boolean);
+  if (
+    segments
+      .slice(0, -1)
+      .some((segment) => PROOF_HTML_INTERNAL_SEGMENTS.has(segment))
+  ) {
+    return false;
+  }
+  const tokens = segments.flatMap((segment) =>
+    segment.split(/[^a-z0-9]+/).filter(Boolean),
+  );
+  return tokens.some((token) => PROOF_HTML_DEMO_TOKENS.has(token));
+}
+
 function commandLine(body, requireKnownCommand, promptOnly = false) {
   const shellKeywords = new Set([
     "case",
@@ -4612,7 +4757,7 @@ function readmeHasTestCommand(text, formatHint = null) {
       .filter((record) => SHELL_LANGS.has(record[2]))
       .map((record) => [record[2], record[3]]);
   } else {
-    const records = markdownFencedBlockRecords(visible);
+    const records = markdownCodeBlockRecords(visible);
     blockRanges = records.map(([start, end]) => [start, end]);
     blocks = records
       .filter((record) => SHELL_LANGS.has(record[2]))
@@ -5064,7 +5209,7 @@ export function auditRepository({ files, contents, target = "public repository" 
   const blocks =
     format === "rst"
       ? rstCodeBlocks(readmeVisible)
-      : fencedBlocks(readmeVisible);
+      : markdownCodeBlocks(readmeVisible);
   const quickBlockSections =
     format === "rst"
       ? rstQuickstartBlockSections(readmeVisible)
@@ -5264,9 +5409,7 @@ export function auditRepository({ files, contents, target = "public repository" 
     hasDemoUrl(readmeVisible);
   const exampleAsset = firstMatch(
     normalizedFiles,
-    (path) =>
-      /^(?:examples|assets|docs)\//i.test(path) &&
-      /\.(?:png|jpe?g|gif|webp|svg|mp4|webm|html)$/i.test(path),
+    isProofAssetPath,
   );
   if (visual) {
     add(

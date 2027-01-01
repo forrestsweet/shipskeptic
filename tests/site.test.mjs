@@ -11,6 +11,7 @@ import {
   firstRunnableCommand,
   frontmatter,
   licenseKind,
+  markdownCodeBlocks,
   markdownHeadings,
   parseRepositoryTarget,
   prioritizedFixes,
@@ -916,13 +917,104 @@ test("Markdown fences match markers and lengths and preserve info languages", ()
     "# hidden code\n" +
     "```\n";
 
-  assert.equal(VERSION, "0.4.27");
+  assert.equal(VERSION, "0.4.28");
   assert.deepEqual(markdownHeadings(markdown), ["Top", "Bottom"]);
   assert.deepEqual(fencedBlocks(markdown), [
     ["bash", "# hidden\n~~~\n# still hidden"],
     ["js", "# hidden code"],
   ]);
   assert.deepEqual(fencedBlocks("```bash\npython3 demo.py\n"), []);
+});
+
+test("Markdown indented blocks preserve quickstart boundaries", () => {
+  const overview =
+    "This project explains a concrete result for a first-time visitor. ".repeat(
+      6,
+    );
+  const readme =
+    "# Indented Fixture\n\n" +
+    overview +
+    "\n\n## Installation\n\n" +
+    "    pip install sqlite-utils\n\n" +
+    "    brew install sqlite-utils\n";
+  assert.deepEqual(markdownCodeBlocks(readme), [
+    [
+      "",
+      "pip install sqlite-utils\n\nbrew install sqlite-utils",
+    ],
+  ]);
+  assert.deepEqual(fencedBlocks(readme), []);
+  const report = auditRepository({
+    files: ["README.md"],
+    contents: { "README.md": readme },
+  });
+  const quickstart = report.signals.find(
+    (signal) => signal.id === "quickstart",
+  );
+  const runnable = report.signals.find(
+    (signal) => signal.id === "runnable_command",
+  );
+  assert.equal(quickstart.status, "pass");
+  assert.equal(quickstart.points, 8);
+  assert.equal(runnable.status, "pass");
+  assert.equal(runnable.points, 8);
+
+  const continuation =
+    "This paragraph continues with an indented line\n" +
+    "    pip install not-a-command\n";
+  assert.deepEqual(markdownCodeBlocks(continuation), []);
+  assert.equal(
+    firstRunnableCommand(markdownCodeBlocks(continuation)),
+    null,
+  );
+  const assignment = "## Quickstart\n\n    API_TOKEN=fixture\n";
+  const assignmentBlocks = markdownCodeBlocks(assignment);
+  assert.deepEqual(assignmentBlocks, [["", "API_TOKEN=fixture"]]);
+  assert.equal(firstRunnableCommand(assignmentBlocks), null);
+  assert.deepEqual(
+    markdownCodeBlocks("## Setup\n\n  pip install no\n"),
+    [],
+  );
+  const tabbedBlocks = markdownCodeBlocks(
+    "## Setup\n\n\tpython3 demo.py\n",
+  );
+  assert.equal(tabbedBlocks.length, 1);
+  assert.equal(firstRunnableCommand(tabbedBlocks), "python3 demo.py");
+});
+
+test("visible proof filters generated and non-demo HTML", () => {
+  const overview =
+    "This project explains a concrete result for a first-time visitor. ".repeat(
+      6,
+    );
+  const assess = (asset, body = "<html></html>\n") =>
+    auditRepository({
+      files: ["README.md", asset],
+      contents: {
+        "README.md": `# Fixture\n\n${overview}\n`,
+        [asset]: body,
+      },
+    }).signals.find((signal) => signal.id === "visible_proof");
+
+  for (const rejected of [
+    "docs/_templates/base.html",
+    "docs/_templates/demo.html",
+    "docs/index.html",
+  ]) {
+    const visual = assess(rejected);
+    assert.equal(visual.status, "fail", rejected);
+    assert.equal(visual.points, 0, rejected);
+  }
+  for (const accepted of [
+    "docs/demo.html",
+    "examples/demo/index.html",
+    "docs/_templates/screenshot.png",
+  ]) {
+    const visual = assess(accepted);
+    assert.equal(visual.status, "warn", accepted);
+    assert.equal(visual.points, 5, accepted);
+    assert.equal(visual.evidence, accepted);
+  }
 });
 
 test("reStructuredText READMEs expose headings, quickstart, and real visuals", () => {
@@ -1241,6 +1333,12 @@ test("comment markers inside Markdown, RST, and inline code remain literal", () 
       "# Demo\n\n" +
         overview +
         "\n\n`<!--` https://demo.example.com\n",
+    ],
+    [
+      "README.md",
+      "# Demo\n\n" +
+        overview +
+        "\n\n    <!-- literal marker\n\nhttps://demo.example.com\n",
     ],
   ];
 
@@ -2201,7 +2299,7 @@ test("the public site exposes canonical, social, and crawler metadata", () => {
   assert.equal(application["@type"], "SoftwareApplication");
   assert.equal(application.url, canonical);
   assert.equal(application.image, socialImage);
-  assert.equal(application.softwareVersion, "0.4.27");
+  assert.equal(application.softwareVersion, "0.4.28");
   assert.match(robots, /^User-agent: \*$/m);
   assert.match(robots, /^Allow: \/$/m);
   assert.ok(robots.includes(`Sitemap: ${canonical}sitemap.xml`));

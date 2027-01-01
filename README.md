@@ -65,11 +65,11 @@ python3 -m unittest discover -s tests -v
 node --test tests/site.test.mjs
 ```
 
-The 213-test Python suite covers the local scanner, CLI, GitHub Action,
+The 215-test Python suite covers the local scanner, CLI, GitHub Action,
 redaction, and fixtures. CI runs it on Ubuntu Python 3.9-3.13 and runs the
 platform-independent subset plus native fail-closed checks on Windows Python
 3.13; tests that require POSIX root-anchored reads are skipped there. The
-93-test Node suite covers the browser audit engine, latest-request
+95-test Node suite covers the browser audit engine, latest-request
 coordination, and GitHub API client with mocked responses; it needs Node.js 20
 or newer and no packages.
 
@@ -94,7 +94,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: shipskeptic
-        uses: forrestsweet/shipskeptic@v0.4.27
+        uses: forrestsweet/shipskeptic@v0.4.28
         with:
           path: "."
           min-score: 90

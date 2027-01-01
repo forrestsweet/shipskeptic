@@ -2,6 +2,21 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.4.28 - 2027-01-01
+
+- Parsed CommonMark four-space indented code blocks in Markdown READMEs,
+  including tab-expanded indentation and internal blank lines, while preserving
+  paragraph-continuation boundaries.
+- Filtered generated documentation theme and template HTML paths out of visible
+  proof evidence, while retaining real image/video assets and explicit demo
+  preview pages.
+- Kept Python CLI and browser audit behavior in parity for Markdown block
+  masking, Quickstart extraction, verification commands, first-paragraph
+  discovery, and proof-asset selection.
+- Expanded verification to 215 Python tests and 95 dependency-free Node tests.
+- Prepared with Codex/OpenAI assistance, with changes reviewed and verified
+  before release.
+
 ## 0.4.27 - 2027-01-01
 
 - Covered curl config stdin aliases (`-`, `/dev/stdin`, and `/dev/fd/0`) in
