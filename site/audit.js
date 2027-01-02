@@ -1,4 +1,4 @@
-export const VERSION = "0.4.39";
+export const VERSION = "0.4.40";
 export const MAX_TEXT_BYTES = 262_144;
 
 const README_NAMES = new Set([
@@ -793,7 +793,11 @@ function readmeCodeMask(text, formatHint = null) {
       ? rstCodeBlockRecords(text).map(([start, end]) => [start, end])
       : markdownCodeLineRanges(text);
   const mask = lineMask(text, ranges);
-  markInlineCodeSpans(text, mask);
+  markInlineCodeSpans(
+    text,
+    mask,
+    formatKind === "rst" ? 2 : null,
+  );
   return mask;
 }
 
@@ -1146,6 +1150,69 @@ function stripRenderedReferenceDefinitions(text, formatKind) {
     .join("\n");
 }
 
+const HTML_NAMED_ENTITIES = Object.freeze({
+  amp: "&",
+  apos: "'",
+  gt: ">",
+  lt: "<",
+  nbsp: "\u00a0",
+  quot: '"',
+  copy: "\u00a9",
+  reg: "\u00ae",
+  trade: "\u2122",
+  deg: "\u00b0",
+  plusmn: "\u00b1",
+  para: "\u00b6",
+  sect: "\u00a7",
+  middot: "\u00b7",
+  laquo: "\u00ab",
+  raquo: "\u00bb",
+  times: "\u00d7",
+  divide: "\u00f7",
+  micro: "\u00b5",
+  cent: "\u00a2",
+  pound: "\u00a3",
+  yen: "\u00a5",
+  euro: "\u20ac",
+  ndash: "\u2013",
+  mdash: "\u2014",
+  lsquo: "\u2018",
+  rsquo: "\u2019",
+  ldquo: "\u201c",
+  rdquo: "\u201d",
+  bull: "\u2022",
+  hellip: "\u2026",
+  larr: "\u2190",
+  uarr: "\u2191",
+  rarr: "\u2192",
+  darr: "\u2193",
+  harr: "\u2194",
+});
+
+function decodeHtmlEntities(text) {
+  return text.replace(
+    /&(?:#([0-9]+)|#x([0-9A-Fa-f]+)|([A-Za-z][A-Za-z0-9]+));/g,
+    (entity, decimal, hexadecimal, named) => {
+      if (named !== undefined) {
+        return HTML_NAMED_ENTITIES[named] ?? entity;
+      }
+      const codePoint = Number.parseInt(
+        decimal !== undefined ? decimal : hexadecimal,
+        decimal !== undefined ? 10 : 16,
+      );
+      if (
+        !Number.isFinite(codePoint) ||
+        codePoint < 0 ||
+        codePoint > 0x10ffff ||
+        (codePoint >= 0xd800 && codePoint <= 0xdfff)
+      ) {
+        return entity;
+      }
+      return String.fromCodePoint(codePoint);
+    },
+  );
+}
+
 function renderedCodeMasked(text, formatKind) {
   const ranges =
     formatKind === "rst"
@@ -1182,6 +1249,9 @@ export function renderedReadmeText(text, formatHint = null) {
     text = stripMarkdownReferenceAndShortcutLinks(text);
   }
   text = stripHtmlRenderTags(text);
+  if (formatKind !== "rst") {
+    text = decodeHtmlEntities(text);
+  }
   const lines = [];
   for (let line of text.split("\n")) {
     if (formatKind === "rst") {
@@ -6178,12 +6248,14 @@ export function licenseKind(text) {
   return null;
 }
 
-function normalizeRelativeUrl(value) {
+function normalizeRelativeUrl(value, decode = true) {
   let decoded = value;
-  try {
-    decoded = decodeURIComponent(value);
-  } catch {
-    // Leave malformed URL encoding as entered.
+  if (decode) {
+    try {
+      decoded = decodeURIComponent(value);
+    } catch {
+      // Leave malformed URL encoding as entered.
+    }
   }
   const parts = [];
   for (const part of decoded.replace(/^\/+/, "").split("/")) {
@@ -6739,6 +6811,8 @@ function sourceWithoutCommentsAndStrings(path, content, phpDocBlocks = null) {
   let statementStart = true;
   let declarationContext = true;
   const pendingHeredocs = [];
+  const rubyBlockCommentClose =
+    /^=end(?:[ \t].*)?(?:\r?\n|$)/gm;
   const controlParenKeywords = new Set([
     "catch",
     "for",
@@ -6811,11 +6885,10 @@ function sourceWithoutCommentsAndStrings(path, content, phpDocBlocks = null) {
       text.startsWith("=begin", cursor) &&
       (cursor + 6 === length || /\s/.test(text[cursor + 6]))
     ) {
-      const closing = /^=end(?:[ \t].*)?(?:\r?\n|$)/m.exec(
-        text.slice(cursor + 6),
-      );
+      rubyBlockCommentClose.lastIndex = cursor + 6;
+      const closing = rubyBlockCommentClose.exec(text);
       const end = closing
-        ? cursor + 6 + closing.index + closing[0].length
+        ? closing.index + closing[0].length
         : length;
       pieces.push(text.slice(cursor, end).replace(/[^\r\n]/g, " "));
       cursor = end;
@@ -7195,9 +7268,11 @@ function sourceWithoutCommentsAndStrings(path, content, phpDocBlocks = null) {
 }
 
 const JAVASCRIPT_TEST_STRUCTURE =
-  /(?:^|\s)(?:(?:async[ \t]+)?def[ \t]+test[_A-Za-z0-9]*[ \t]*\(|def[ \t]+test[_A-Za-z0-9]*[ \t]*(?:\r?\n|$)|\b(?:void|fun|function)[ \t]+test[_A-Za-z0-9]*[ \t]*\(|@(?:Test|ParameterizedTest|TestMethod)\b|#\[test\]|\[(?:Fact|Theory|TestMethod|Test)\]|(?<![.])\b(?:describe|it|test)[ \t]*\(|(?:^|\s)func[ \t]+Test[A-Za-z0-9_]*[ \t]*\()/i;
+  /(?<![.\w$])\b(?:describe|it|test)[ \t]*\(/g;
 const JAVASCRIPT_TEST_ASSERTION =
   /(?<![.\w$])\b(?:assert[A-Za-z0-9_]*|expect)[ \t]*\(/gi;
+const GO_TEST_CONTENT =
+  /^[ \t]*func[ \t]+Test(?:Main[ \t]*\([ \t]*[A-Za-z_][A-Za-z0-9_]*[ \t]+\*testing\.M[ \t]*\)|(?:[A-Z0-9_][A-Za-z0-9_]*)?[ \t]*\([ \t]*(?:[A-Za-z_][A-Za-z0-9_]*[ \t]+)?\*testing\.T[ \t]*\))/m;
 const POWERSHELL_TEST_CONTENT =
   /(?:^|[;{}\r\n])[ \t]*((?:Describe|Context|It)\b)(?=[ \t]*\{)/gim;
 
@@ -7234,8 +7309,46 @@ function powershellHasPesterTests(visibleCode) {
   return false;
 }
 
+function javascriptHasRunnerCall(visibleCode) {
+  const pattern = new RegExp(JAVASCRIPT_TEST_STRUCTURE.source, "g");
+  let match;
+  while ((match = pattern.exec(visibleCode)) !== null) {
+    const prefix = visibleCode.slice(
+      Math.max(0, match.index - 16),
+      match.index,
+    );
+    if (/\bfunction[ \t]*$/i.test(prefix)) {
+      continue;
+    }
+    const opening = match.index + match[0].length - 1;
+    let depth = 1;
+    let cursor = opening + 1;
+    while (cursor < visibleCode.length && depth) {
+      const character = visibleCode[cursor];
+      if (character === "(") {
+        depth += 1;
+      } else if (character === ")") {
+        depth -= 1;
+      }
+      cursor += 1;
+    }
+    if (depth) {
+      return true;
+    }
+    const tail = visibleCode.slice(cursor).replace(/^[ \t\r\n]+/, "");
+    if (tail.startsWith("{")) {
+      continue;
+    }
+    if (/^:[ \t]*[^\r\n;{]+(?:\{|;)/.test(tail)) {
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
 function javascriptHasTestContent(visibleCode) {
-  if (JAVASCRIPT_TEST_STRUCTURE.test(visibleCode)) {
+  if (javascriptHasRunnerCall(visibleCode)) {
     return true;
   }
   const pattern = new RegExp(JAVASCRIPT_TEST_ASSERTION.source, "gi");
@@ -7314,24 +7427,54 @@ function javascriptHasTestContent(visibleCode) {
         arrowWaiting.pop();
       }
       braceDepth += 1;
-      arrowDepths = arrowDepths.filter((depth) => depth[0] < braceDepth);
+      while (
+        arrowDepths.length &&
+        arrowDepths[arrowDepths.length - 1][0] < braceDepth
+      ) {
+        arrowDepths.pop();
+      }
     } else if (character === "}") {
       braceDepth = Math.max(0, braceDepth - 1);
-      arrowDepths = arrowDepths.filter((depth) => depth[0] <= braceDepth);
-      arrowWaiting = arrowWaiting.filter((depth) => depth[0] <= braceDepth);
+      while (
+        arrowDepths.length &&
+        arrowDepths[arrowDepths.length - 1][0] > braceDepth
+      ) {
+        arrowDepths.pop();
+      }
+      while (
+        arrowWaiting.length &&
+        arrowWaiting[arrowWaiting.length - 1][0] > braceDepth
+      ) {
+        arrowWaiting.pop();
+      }
     } else if (character === "(") {
       parenDepth += 1;
     } else if (character === ")") {
       parenDepth = Math.max(0, parenDepth - 1);
-      arrowDepths = arrowDepths.filter((depth) => depth[1] <= parenDepth);
+      while (
+        arrowDepths.length &&
+        arrowDepths[arrowDepths.length - 1][1] > parenDepth
+      ) {
+        arrowDepths.pop();
+      }
     } else if (character === "[") {
       bracketDepth += 1;
     } else if (character === "]") {
       bracketDepth = Math.max(0, bracketDepth - 1);
-      arrowDepths = arrowDepths.filter((depth) => depth[2] <= bracketDepth);
+      while (
+        arrowDepths.length &&
+        arrowDepths[arrowDepths.length - 1][2] > bracketDepth
+      ) {
+        arrowDepths.pop();
+      }
     } else if (character === ";") {
       const current = [braceDepth, parenDepth, bracketDepth];
-      arrowDepths = arrowDepths.filter((depth) => !sameDepth(depth, current));
+      while (
+        arrowDepths.length &&
+        sameDepth(arrowDepths[arrowDepths.length - 1], current)
+      ) {
+        arrowDepths.pop();
+      }
     }
     index += 1;
   }
@@ -7414,28 +7557,30 @@ function pythonHasTestContent(content) {
       }
     }
   }
-  const isTestcaseClass = (className, seen) => {
-    const node = classes.get(className);
-    if (!node) {
-      return false;
-    }
-    for (const base of node.bases) {
-      if (testcaseAliases.has(base)) {
-        return true;
+  const isTestcaseClass = (className) => {
+    const stack = [className];
+    const seen = new Set([className]);
+    while (stack.length) {
+      const node = classes.get(stack.pop());
+      if (!node) {
+        continue;
       }
-      if (base.includes(".")) {
-        const [moduleName, attribute] = base.split(".", 2);
-        if (
-          attribute === "TestCase" &&
-          unittestModules.has(moduleName)
-        ) {
+      for (const base of node.bases) {
+        if (testcaseAliases.has(base)) {
           return true;
         }
-      }
-      if (classes.has(base) && !seen.has(base)) {
-        seen.add(base);
-        if (isTestcaseClass(base, seen)) {
-          return true;
+        if (base.includes(".")) {
+          const [moduleName, attribute] = base.split(".", 2);
+          if (
+            attribute === "TestCase" &&
+            unittestModules.has(moduleName)
+          ) {
+            return true;
+          }
+        }
+        if (classes.has(base) && !seen.has(base)) {
+          seen.add(base);
+          stack.push(base);
         }
       }
     }
@@ -7445,7 +7590,7 @@ function pythonHasTestContent(content) {
     if (
       node.hasTestMethod &&
       (node.name.startsWith("Test") ||
-        isTestcaseClass(node.name, new Set([node.name])))
+        isTestcaseClass(node.name))
     ) {
       return true;
     }
@@ -7508,6 +7653,9 @@ function isTestFile(path, content = undefined) {
     }
     if (/\.(?:cjs|js|jsx|mjs|ts|tsx)$/.test(name)) {
       return javascriptHasTestContent(visible);
+    }
+    if (name.endsWith(".go")) {
+      return GO_TEST_CONTENT.test(visible);
     }
     if (name.endsWith(".ps1")) {
       return (
@@ -7613,6 +7761,126 @@ function isReleaseEvidenceFile(path) {
     ".rst",
     ".txt",
   ]).has(extension);
+}
+
+const ISSUE_TEMPLATE_SUFFIXES = new Set([".md", ".yaml", ".yml"]);
+
+function directIssueTemplateFile(path, config = false) {
+  const lowered = cleanPath(path).toLowerCase();
+  const prefix = ".github/issue_template/";
+  if (!lowered.startsWith(prefix)) {
+    return false;
+  }
+  const name = lowered.slice(prefix.length);
+  if (!name || name.includes("/")) {
+    return false;
+  }
+  const extensionPivot = name.lastIndexOf(".");
+  const extension =
+    extensionPivot >= 0 ? name.slice(extensionPivot) : "";
+  if (!ISSUE_TEMPLATE_SUFFIXES.has(extension)) {
+    return false;
+  }
+  const isConfig = name === "config.yaml" || name === "config.yml";
+  return config ? isConfig : !isConfig;
+}
+
+function usableContactUrl(value) {
+  const candidate = String(value ?? "").trim();
+  if (!candidate || /\s/.test(candidate) || !/^https?:\/\//i.test(candidate)) {
+    return false;
+  }
+  let parsed;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    return false;
+  }
+  return (
+    (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+    Boolean(parsed.hostname)
+  );
+}
+
+function issueTemplateConfigHasContactLink(text) {
+  const lines = String(text ?? "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n")
+    .split("\n");
+  let contactIndent = null;
+  let current = {};
+  let inEntry = false;
+
+  const entryIsUsable = () =>
+    Boolean(current.name) && usableContactUrl(current.url ?? "");
+  const recordMapping = (raw) => {
+    const separator = raw.indexOf(":");
+    if (separator < 0) {
+      return;
+    }
+    const key = raw
+      .slice(0, separator)
+      .trim()
+      .replace(/^["']|["']$/g, "")
+      .toLowerCase();
+    if (key === "name" || key === "url") {
+      current[key] = yamlScalarValue(raw.slice(separator + 1));
+    }
+  };
+
+  for (const line of lines) {
+    if (contactIndent === null) {
+      const match =
+        /^([ \t]*)contact_links[ \t]*:[ \t]*(?:#.*)?$/.exec(line);
+      if (match) {
+        contactIndent = indentWidth(match[1]);
+      }
+      continue;
+    }
+    const stripped = line.trim();
+    if (!stripped || stripped.startsWith("#")) {
+      continue;
+    }
+    const indent = indentWidth(line);
+    if (indent <= contactIndent) {
+      return entryIsUsable();
+    }
+    if (stripped.startsWith("-")) {
+      if (entryIsUsable()) {
+        return true;
+      }
+      current = {};
+      inEntry = true;
+      const remainder = stripped.slice(1).replace(/^[ \t]+/, "");
+      if (remainder && !remainder.startsWith("#")) {
+        recordMapping(remainder);
+      }
+    } else if (inEntry) {
+      recordMapping(stripped);
+    }
+  }
+  return contactIndent !== null && entryIsUsable();
+}
+
+function issueTemplateEvidence(files, index, truncatedFileSet) {
+  const template = firstMatch(files, (path) =>
+    directIssueTemplateFile(path),
+  );
+  if (template) {
+    return template;
+  }
+  for (const path of files) {
+    if (!directIssueTemplateFile(path, true)) {
+      continue;
+    }
+    if (truncatedFileSet.has(cleanPath(path).toLowerCase())) {
+      continue;
+    }
+    if (issueTemplateConfigHasContactLink(readText(index, path))) {
+      return path;
+    }
+  }
+  return null;
 }
 
 function isWorkflowPath(path) {
@@ -7811,8 +8079,12 @@ function isBadgeOrStatusUrl(url, marker = "") {
     });
 }
 
-function hasDemoUrl(text) {
-  const visible = maskedReadmeCode(text);
+function hasDemoUrl(text, formatHint = null) {
+  const formatKind = formatHint || readmeFormat(null, text);
+  let visible = maskedReadmeCode(text, formatKind);
+  if (formatKind !== "rst") {
+    visible = stripRenderedReferenceDefinitions(visible, formatKind);
+  }
   const urls = visible.match(/https?:\/\/[^\s<>"'`)\]]+/gi) ?? [];
   return urls.some((url) => {
     const raw = url.replace(/[.,;:!?]+$/, "");
@@ -7933,27 +8205,92 @@ function rstVisualImages(text) {
   return images;
 }
 
-function hasNonBadgeVisual(text, files) {
+function markdownReferenceDestinations(visible) {
+  const destinations = new Map();
+  const definition =
+    /^[ ]{0,3}\[([^\]\r\n]+)\]:[ \t]*(?:<([^<>\r\n]+)>|([^ \t\r\n<>]+))(?:[ \t]+(?:"[^"\r\n]*"|'[^'\r\n]*'|\([^()\r\n]*\)))?[ \t]*$/gm;
+  for (const match of visible.matchAll(definition)) {
+    const label = match[1].replace(/\s+/g, " ").trim().toLowerCase();
+    if (!label || destinations.has(label)) {
+      continue;
+    }
+    destinations.set(label, match[2] || match[3]);
+  }
+  return destinations;
+}
+
+function hasNonBadgeVisual(text, files, formatHint = null) {
   const localFiles = new Set(files.map((path) => cleanPath(path).toLowerCase()));
+  const source = maskedReadmeCode(text, formatHint);
+  const referenceDestinations = markdownReferenceDestinations(source);
   const usable = (url) => {
-    const trimmed = url.split("#")[0].split("?")[0];
-    if (/^(?:https?:)?\/\//i.test(trimmed)) {
+    const trimmed = url.trim().split("#")[0].split("?")[0];
+    let remote = null;
+    if (trimmed.startsWith("//")) {
+      remote = `https:${trimmed}`;
+    } else if (/^https?:\/\//i.test(trimmed)) {
+      remote = trimmed;
+    }
+    if (remote !== null) {
+      let parsed;
+      try {
+        parsed = new URL(remote);
+      } catch {
+        return false;
+      }
+      if (
+        (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+        !parsed.hostname ||
+        /\s/.test(parsed.hostname) ||
+        !parsed.hostname.replace(/\.+$/, "")
+      ) {
+        return false;
+      }
       return true;
     }
     if (/^(?:data:|mailto:)/i.test(trimmed)) {
       return false;
     }
-    const normalized = normalizeRelativeUrl(trimmed);
+    let decoded;
+    try {
+      decoded = decodeURIComponent(trimmed);
+    } catch {
+      return false;
+    }
+    if (
+      decoded.includes("\0") ||
+      !/\.(?:png|jpe?g|gif|webp|svg)$/i.test(decoded)
+    ) {
+      return false;
+    }
+    const normalized = normalizeRelativeUrl(decoded, false);
     return Boolean(normalized && localFiles.has(normalized));
   };
 
-  const source = maskedReadmeCode(text);
   for (const match of source.matchAll(
     /!\[([^\[\]]*)\]\([ \t]*(?:<([^<>\r\n]+)>|([^\s()]+))(?:[ \t]+(?:"[^"\r\n]*"|'[^'\r\n]*'))?[ \t]*\)/g,
   )) {
     const url = match[2] ?? match[3];
     const marker = `${match[1]} ${url}`;
     if (!isBadgeOrStatusUrl(url, marker) && usable(url)) {
+      return true;
+    }
+  }
+
+  for (const match of source.matchAll(
+    /!\[([^\[\]\r\n]*)\](?:\[([^\[\]\r\n]*)\])?(?![(\[])/g,
+  )) {
+    const alt = match[1];
+    const label = match[2] ? match[2] : alt;
+    const normalized = label.replace(/\s+/g, " ").trim().toLowerCase();
+    const url = referenceDestinations.get(normalized);
+    if (!url) {
+      continue;
+    }
+    if (
+      !isBadgeOrStatusUrl(url, `${alt} ${label} ${url}`) &&
+      usable(url)
+    ) {
       return true;
     }
   }
@@ -9259,8 +9596,8 @@ export function auditRepository({
   }
 
   const visual =
-    hasNonBadgeVisual(readmeVisible, normalizedFiles) ||
-    hasDemoUrl(readmeVisible);
+    hasNonBadgeVisual(readmeVisible, normalizedFiles, format) ||
+    hasDemoUrl(readmeVisible, format);
   const exampleAsset = firstMatch(
     normalizedFiles,
     isProofAssetPath,
@@ -9306,15 +9643,15 @@ export function auditRepository({
     if (!isTestFile(path)) {
       continue;
     }
+    if (truncatedFileSet.has(cleanPath(path).toLowerCase())) {
+      if (truncatedTestCandidate === null) {
+        truncatedTestCandidate = path;
+      }
+      continue;
+    }
     if (isTestFile(path, readText(index, path))) {
       testFile = path;
       break;
-    }
-    if (
-      truncatedTestCandidate === null &&
-      truncatedFileSet.has(cleanPath(path).toLowerCase())
-    ) {
-      truncatedTestCandidate = path;
     }
   }
   const readmeTests = readmeHasTestCommand(readmeVisible, format);
@@ -9512,8 +9849,10 @@ export function auditRepository({
   }
 
   const supportFile = firstMatch(normalizedFiles, isSupportPolicyPath);
-  const issueTemplate = firstMatch(normalizedFiles, (path) =>
-    /^\.github\/issue_template\//i.test(path),
+  const issueTemplate = issueTemplateEvidence(
+    normalizedFiles,
+    index,
+    truncatedFileSet,
   );
   const manifestSupport = manifestSupportEvidence(normalizedFiles, index);
   const supportHeadings = new Set([
@@ -9622,10 +9961,11 @@ export function auditRepository({
   }
 
   const score = signals.reduce((sum, signal) => sum + signal.points, 0);
+  const sanitizedTarget = sanitizeEvidence(target, 200);
   return {
     tool: "shipskeptic-browser-preview",
     version: VERSION,
-    target,
+    target: sanitizedTarget,
     score,
     max_score: 100,
     verdict: verdictFor(score),

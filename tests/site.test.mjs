@@ -1191,7 +1191,7 @@ test("Markdown fences match markers and lengths and preserve info languages", ()
     "# hidden code\n" +
     "```\n";
 
-  assert.equal(VERSION, "0.4.39");
+  assert.equal(VERSION, "0.4.40");
   assert.deepEqual(markdownHeadings(markdown), ["Top", "Bottom"]);
   assert.deepEqual(fencedBlocks(markdown), [
     ["bash", "# hidden\n~~~\n# still hidden"],
@@ -1621,7 +1621,7 @@ test("truncated test files produce an explicit verification warning", () => {
 });
 
 test("test marker parsing stays linear on trailing whitespace", () => {
-  const source = `def test_value${" ".repeat(200_000)}`;
+  const source = `test${" ".repeat(200_000)}(value);`;
   const started = performance.now();
   const report = auditRepository({
     files: ["tests/helper.js"],
@@ -2986,7 +2986,7 @@ test("the public site exposes canonical, social, and crawler metadata", () => {
   assert.equal(application["@type"], "SoftwareApplication");
   assert.equal(application.url, canonical);
   assert.equal(application.image, socialImage);
-  assert.equal(application.softwareVersion, "0.4.39");
+  assert.equal(application.softwareVersion, "0.4.40");
   assert.match(robots, /^User-agent: \*$/m);
   assert.match(robots, /^Allow: \/$/m);
   assert.ok(robots.includes(`Sitemap: ${canonical}sitemap.xml`));
@@ -3228,7 +3228,6 @@ test("JavaScript helpers, declarations, and object methods are not assertions", 
   for (const source of [
     "assert(value === expected);\n",
     "expect(value).toBe(expected);\n",
-    "const helper = { test(value) {} };\n",
   ]) {
     assert.equal(verification(source).status, "pass", source);
   }
@@ -3312,7 +3311,7 @@ test("JavaScript regex context survives block boundaries and stays bounded", () 
     assert.equal(verification(source).status, "fail", source);
   }
   assert.equal(verification("const ratio = {} / test(value);").status, "pass");
-  assert.equal(verification("const helper = { test(value) {} };").status, "pass");
+  assert.equal(verification("const helper = { test(value) {} };").status, "fail");
 
   const hostile = "value = / [\n".repeat(10_000);
   const started = performance.now();
@@ -3539,4 +3538,350 @@ test("shell variable propagation and OpenSSL password options redact secrets", (
     sanitizeEvidence('DIR=build; cd "$DIR"', 1_000),
     'DIR=build; cd "$DIR"',
   );
+});
+
+test("Python inheritance traversal handles deep TestCase chains", () => {
+  const lines = [
+    "import unittest",
+    "class Base(unittest.TestCase):",
+    "    pass",
+  ];
+  let parent = "Base";
+  for (let index = 0; index < 1_500; index += 1) {
+    const name = `Layer${index}`;
+    lines.push(`class ${name}(${parent}):`, "    pass");
+    parent = name;
+  }
+  lines.push(
+    `class TestLeaf(${parent}):`,
+    "    def test_deep(self):",
+    "        pass",
+  );
+  const started = performance.now();
+  const report = auditRepository({
+    files: ["tests/test_chain.py"],
+    contents: { "tests/test_chain.py": `${lines.join("\n")}\n` },
+  });
+  const elapsed = performance.now() - started;
+  const verification = report.signals.find(
+    (signal) => signal.id === "verification",
+  );
+
+  assert.equal(verification.status, "pass");
+  assert.ok(elapsed < 3_000, `expected linear inheritance walk, took ${elapsed}ms`);
+});
+
+test("nested JavaScript arrows stay bounded without false test evidence", () => {
+  const source =
+    "const nested = " +
+    "const f = () => {".repeat(28_000) +
+    "assert(value);" +
+    "}".repeat(28_000) +
+    ";";
+  const started = performance.now();
+  const report = auditRepository({
+    files: ["tests/helper.js"],
+    contents: { "tests/helper.js": source },
+  });
+  const elapsed = performance.now() - started;
+  const verification = report.signals.find(
+    (signal) => signal.id === "verification",
+  );
+
+  assert.ok(source.length > 500_000);
+  assert.equal(verification.status, "fail");
+  assert.ok(elapsed < 3_000, `expected linear arrow scan, took ${elapsed}ms`);
+});
+
+test("JavaScript and TypeScript runner calls exclude declarations", () => {
+  const assess = (file, source) =>
+    auditRepository({
+      files: [file],
+      contents: { [file]: source },
+    }).signals.find((signal) => signal.id === "verification");
+
+  for (const [file, source] of [
+    ["tests/helper.js", "function test(value) {}\n"],
+    ["tests/helper.js", "function describe(value) {}\n"],
+    ["tests/helper.js", "class Runner { test(value) {} }\n"],
+    ["tests/helper.js", "class Runner { it(value) {} }\n"],
+    ["tests/helper.js", "const helper = { describe(value) {} };\n"],
+    [
+      "tests/helper.ts",
+      "class Runner { test(value: string): void {} }\n",
+    ],
+  ]) {
+    assert.equal(assess(file, source).status, "fail", `${file}: ${source}`);
+  }
+
+  for (const source of [
+    'describe("suite", () => {});\n',
+    'test("works", () => assert(true));\n',
+    'it("works", () => {});\n',
+  ]) {
+    assert.equal(assess("tests/helper.js", source).status, "pass", source);
+  }
+});
+
+test("Go verification accepts only real Test signatures", () => {
+  const assess = (source) =>
+    auditRepository({
+      files: ["tests/add_test.go"],
+      contents: { "tests/add_test.go": source },
+    }).signals.find((signal) => signal.id === "verification");
+
+  for (const source of [
+    "package fixture\nfunc TestAdd(t *testing.T) {}\n",
+    "package fixture\nfunc TestNamed(t *testing.T) {}\n",
+    "package fixture\nfunc TestMain(m *testing.M) {}\n",
+  ]) {
+    assert.equal(assess(source).status, "pass", source);
+  }
+  for (const source of [
+    "package fixture\nfunc testHelper() {}\n",
+    "package fixture\nfunc TestWrong() {}\n",
+    "package fixture\nfunc TestExtra(t *testing.T, value int) {}\n",
+    "package fixture\nfunc Helper(t *testing.T) {}\n",
+  ]) {
+    assert.equal(assess(source).status, "fail", source);
+  }
+});
+
+test("truncated test candidates are skipped in favor of complete files", () => {
+  const report = auditRepository({
+    files: ["README.md", "tests/huge.js", "tests/small.js"],
+    contents: {
+      "README.md": "# Demo\n\nA short but honest project README.\n",
+      "tests/huge.js": 'test("truncated", () => {});\n',
+      "tests/small.js": 'test("complete", () => assert(true));\n',
+    },
+    truncatedFiles: ["tests/huge.js"],
+  });
+  const verification = report.signals.find(
+    (signal) => signal.id === "verification",
+  );
+
+  assert.equal(verification.status, "pass");
+  assert.equal(verification.evidence, "tests/small.js");
+});
+
+test("local image proof requires an image extension and valid encoding", () => {
+  const overview =
+    "This project explains a concrete result for a first-time visitor. ".repeat(
+      6,
+    );
+  const assess = (image, files, contents = {}) =>
+    auditRepository({
+      files: ["README.md", ...files],
+      contents: {
+        "README.md": `# Demo\n\n${overview}\n\n![Output](${image})\n`,
+        ...contents,
+      },
+    }).signals.find((signal) => signal.id === "visible_proof");
+
+  assert.equal(
+    assess("docs/screen.txt", ["docs/screen.txt"], {
+      "docs/screen.txt": "not an image",
+    }).status,
+    "fail",
+  );
+  assert.equal(
+    assess(
+      "docs/screen%20shot.png",
+      ["docs/screen shot.png"],
+      { "docs/screen shot.png": "image fixture" },
+    ).status,
+    "pass",
+  );
+  assert.equal(
+    assess("docs/screen%ZZ.png", ["docs/screen%ZZ.png"], {
+      "docs/screen%ZZ.png": "image fixture",
+    }).status,
+    "warn",
+  );
+});
+
+test("Markdown reference definitions require a real visible use", () => {
+  const overview =
+    "This project explains a concrete result for a first-time visitor. ".repeat(
+      6,
+    );
+  const unused = auditRepository({
+    files: ["README.md"],
+    contents: {
+      "README.md":
+        `# Demo\n\n${overview}\n\n` +
+        "[demo]: https://example.com/playground\n",
+    },
+  }).signals.find((signal) => signal.id === "visible_proof");
+  const used = auditRepository({
+    files: ["README.md", "docs/dashboard.png"],
+    contents: {
+      "README.md":
+        `# Demo\n\n${overview}\n\n` +
+        "![Dashboard][shot]\n\n" +
+        "[shot]: docs/dashboard.png\n",
+      "docs/dashboard.png": "image fixture",
+    },
+  }).signals.find((signal) => signal.id === "visible_proof");
+
+  assert.equal(unused.status, "fail");
+  assert.equal(used.status, "pass");
+});
+
+test("rendered README text decodes HTML entities after stripping tags", () => {
+  assert.equal(
+    renderedReadmeText("<p>API&nbsp;guide &amp; literal &lt;tag&gt;</p>"),
+    "API guide & literal <tag>",
+  );
+  assert.equal(
+    renderedReadmeText("&lt;script&gt;alert(1)&lt;/script&gt;"),
+    "<script>alert(1)</script>",
+  );
+  assert.equal(renderedReadmeText("&#65;&#x42;"), "AB");
+  assert.equal(
+    renderedReadmeText("&#55296;&#1114112;&unknown;"),
+    "&#55296;&#1114112;&unknown;",
+  );
+});
+
+test("RST interpreted links are visible while double-backtick code stays masked", () => {
+  const assess = (body) =>
+    auditRepository({
+      files: ["README.rst"],
+      contents: { "README.rst": `Demo\n====\n\n${body}\n` },
+    }).signals.find((signal) => signal.id === "visible_proof");
+
+  assert.equal(
+    assess("Try `the live demo <https://example.com/playground>`_.").status,
+    "pass",
+  );
+  assert.equal(
+    assess("Syntax example: ``https://example.com/playground``.").status,
+    "fail",
+  );
+});
+
+test("Ruby block comment scanning stays linear across many blocks", () => {
+  const source = "=begin\npytest -q\n=end\n".repeat(20_000);
+  const started = performance.now();
+  const report = auditRepository({
+    files: ["tests/helper.rb"],
+    contents: { "tests/helper.rb": source },
+  });
+  const elapsed = performance.now() - started;
+  const verification = report.signals.find(
+    (signal) => signal.id === "verification",
+  );
+
+  assert.equal(verification.status, "fail");
+  assert.ok(elapsed < 3_000, `expected linear Ruby comment scan, took ${elapsed}ms`);
+});
+
+test("issue templates count only direct usable template files or valid contact links", () => {
+  const support = (files, contents = {}, truncatedFiles = []) =>
+    auditRepository({ files, contents, truncatedFiles }).signals.find(
+      (signal) => signal.id === "support",
+    );
+
+  assert.equal(
+    support(
+      [".github/ISSUE_TEMPLATE/config.yml"],
+      {
+        ".github/ISSUE_TEMPLATE/config.yml":
+          "blank_issues_enabled: false\n",
+      },
+    ).status,
+    "fail",
+  );
+  assert.equal(
+    support([".github/ISSUE_TEMPLATE/screenshot.png"]).status,
+    "fail",
+  );
+  assert.equal(
+    support([".github/ISSUE_TEMPLATE/nested/bug.md"]).status,
+    "fail",
+  );
+
+  for (const path of [
+    ".github/ISSUE_TEMPLATE/bug.md",
+    ".github/ISSUE_TEMPLATE/bug.yml",
+    ".github/ISSUE_TEMPLATE/bug.yaml",
+  ]) {
+    const signal = support([path], { [path]: "name: Bug\n" });
+    assert.equal(signal.status, "pass", path);
+    assert.equal(signal.evidence, path, path);
+    assert.ok(!signal.evidence.includes("name:"), path);
+  }
+
+  const contact = support(
+    [".github/ISSUE_TEMPLATE/config.yml"],
+    {
+      ".github/ISSUE_TEMPLATE/config.yml":
+        "blank_issues_enabled: false\n" +
+        "contact_links:\n" +
+        "  - name: Security\n" +
+        "    url: https://example.com/security?token=TemplateCanary42\n",
+    },
+  );
+  assert.equal(contact.status, "pass");
+  assert.equal(contact.evidence, ".github/ISSUE_TEMPLATE/config.yml");
+  assert.ok(!JSON.stringify(contact).includes("TemplateCanary42"));
+
+  for (const config of [
+    "contact_links:\n  - name: \"\"\n    url: https://example.com/help\n",
+    "contact_links:\n  - name: Help\n    url: \"\"\n",
+    "contact_links:\n  - name: Help\n    url: javascript:alert(1)\n",
+  ]) {
+    assert.equal(
+      support(
+        [".github/ISSUE_TEMPLATE/config.yml"],
+        { ".github/ISSUE_TEMPLATE/config.yml": config },
+      ).status,
+      "fail",
+      config,
+    );
+  }
+
+  assert.equal(
+    support(
+      [".github/ISSUE_TEMPLATE/config.yml"],
+      {
+        ".github/ISSUE_TEMPLATE/config.yml":
+          "contact_links:\n" +
+          "  - name: Security\n" +
+          "    url: https://example.com/security\n",
+      },
+      [".github/ISSUE_TEMPLATE/config.yml"],
+    ).status,
+    "fail",
+    "truncated config must not provide support evidence",
+  );
+});
+
+test("report targets and evidence filenames are sanitized before serialization", () => {
+  const token = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+  const report = auditRepository({
+    files: [],
+    contents: {},
+    target: token,
+  });
+  assert.equal(report.target, "[REDACTED]");
+  assert.ok(!JSON.stringify(report).includes(token));
+  assert.ok(!toMarkdown(report).includes(token));
+
+  const longTemplate =
+    ".github/ISSUE_TEMPLATE/" + "a".repeat(500) + ".md";
+  const longReport = auditRepository({
+    files: [longTemplate],
+    contents: { [longTemplate]: "name: Bug\n" },
+  });
+  const support = longReport.signals.find(
+    (signal) => signal.id === "support",
+  );
+  assert.equal(support.status, "pass");
+  assert.ok(support.evidence.length <= 180);
+  assert.ok(support.evidence.endsWith("..."));
+  assert.ok(!JSON.stringify(longReport).includes("a".repeat(400)));
+  assert.ok(!toMarkdown(longReport).includes("a".repeat(400)));
 });

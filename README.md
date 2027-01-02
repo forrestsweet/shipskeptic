@@ -65,11 +65,11 @@ python3 -m unittest discover -s tests -v
 node --test tests/site.test.mjs
 ```
 
-The 287-test Python suite covers the local scanner, CLI, GitHub Action,
+The 298-test Python suite covers the local scanner, CLI, GitHub Action,
 redaction, and fixtures. CI runs it on Ubuntu Python 3.9-3.13 and runs the
 platform-independent subset plus native fail-closed checks on Windows Python
 3.13; tests that require POSIX root-anchored reads are skipped there. The
-132-test Node suite covers the browser audit engine, latest-request
+144-test Node suite covers the browser audit engine, latest-request
 coordination, and GitHub API client with mocked responses; it needs Node.js 20
 or newer and no packages.
 
@@ -94,7 +94,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: shipskeptic
-        uses: forrestsweet/shipskeptic@v0.4.39
+        uses: forrestsweet/shipskeptic@v0.4.40
         with:
           path: "."
           min-score: 90
@@ -186,10 +186,12 @@ Then ask the agent to review a repository with ShipSkeptic. The workflow is:
 8. Recheck resolved findings after edits.
 
 Verdicts follow open findings: any open P0 means `NO-GO`; no open P0 but an
-open P1 means `GO WITH FIXES`; no open P0 or P1 means `GO`, with P2 treated as
-optional polish. The mechanical surface score and its verdict phrase never
-override that rule; a `95/100` score with an open P0 finding is still
-`NO-GO`.
+open P1 means `GO WITH FIXES`; no open P0 or P1 means `GO` only when central
+claims and first-use evidence are accessible, otherwise use `INCOMPLETE`.
+Open P2 findings are optional polish. A review that only inspected files
+safely without executing commands is not automatically blocked. The mechanical
+surface score and its verdict phrase never override that rule; a `95/100`
+score with an open P0 finding is still `NO-GO`.
 
 The skill is read-only by default and does not message users, publish content,
 edit another repository, or claim a test passed without observing it.

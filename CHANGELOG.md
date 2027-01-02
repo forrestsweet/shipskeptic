@@ -2,6 +2,24 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.4.40 - 2027-01-02
+
+- Aligned browser and Python parsing for HTML entities, reStructuredText inline
+  rules, deep Python inheritance, nested JavaScript arrows, Ruby block
+  comments, Go test signatures, and truncated test candidates.
+- Tightened visual proof to require valid local image encoding and an image
+  extension, require Markdown reference visuals to be used, and accept issue
+  templates only when a direct template exists or a usable `contact_links`
+  entry is present in an untruncated config.
+- Sanitized report targets and long evidence paths before serialization.
+- Clarified verdict precedence with `INCOMPLETE` when central claims or
+  first-use evidence are inaccessible; a safe file-only review does not
+  automatically block on an unexecuted command.
+- Expanded verification to 298 Python tests (one host-specific skip) and 144
+  dependency-free Node tests; the self-audit remains 100/100.
+- Prepared with Codex/OpenAI assistance, with changes reviewed and verified
+  before release.
+
 ## 0.4.39 - 2027-01-02
 
 - Separated the cross-platform inline-literal rendering assertion from the
