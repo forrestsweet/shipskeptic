@@ -4627,6 +4627,7 @@ Requires ``python 3.9`` or later.
         self.assertEqual(license_signal["points"], 0)
         self.assertEqual(license_signal["evidence"], "No license file found")
 
+    @requires_anchored_reads
     def test_multiple_project_license_files_use_the_first_recognized(self) -> None:
         mit_text = (
             "MIT License\n\n"
