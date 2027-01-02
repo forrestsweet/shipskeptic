@@ -2,6 +2,19 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.4.45 - 2027-01-02
+
+- Addressed four additional review findings on Awesome Copilot PR #7669 by
+  bounding Markdown bracket searches at the next closing bracket or line
+  break, preserving later inline images after a closed invalid image,
+  accepting root-column issue-form body sequences while stopping at the next
+  root key, and retaining an indentless workflow `steps` parent for
+  runnable-step detection.
+- Expanded verification to 336 Python tests (one host-specific skip) and
+  retained 144 dependency-free Node tests; the self-audit remains 100/100.
+- Prepared with Codex/OpenAI assistance, with changes reviewed and verified
+  before release.
+
 ## 0.4.44 - 2027-01-02
 
 - Addressed 13 additional review findings on Awesome Copilot PR #7669 by
