@@ -2,6 +2,25 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.4.41 - 2027-01-02
+
+- Addressed 11 review findings on Awesome Copilot PR #7669 by redacting
+  credential-shaped invalid targets and GitHub metadata paths, escaping
+  workflow-command separators, and removing the unused command-output
+  redaction path.
+- Reworked anchored directory traversal to open each directory once while
+  preserving no-follow and identity checks, and made PowerShell scope
+  tracking, JavaScript runner parsing, Python inheritance checks, and
+  Markdown reference handling linear or shared-pass.
+- Tightened verification so module and pytest names require `test_*`,
+  unittest inheritance includes local mixins, Go evidence requires
+  `_test.go` plus a real `Test...(t *testing.T)` signature, and visible
+  full, collapsed, and shortcut Markdown references resolve used demo URLs.
+- Expanded verification to 304 Python tests (one host-specific skip) and
+  retained 144 dependency-free Node tests; the self-audit remains 100/100.
+- Prepared with Codex/OpenAI assistance, with changes reviewed and verified
+  before release.
+
 ## 0.4.40 - 2027-01-02
 
 - Aligned browser and Python parsing for HTML entities, reStructuredText inline
