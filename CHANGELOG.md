@@ -2,6 +2,21 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.4.43 - 2027-01-02
+
+- Addressed 12 review findings on Awesome Copilot PR #7669 with
+  emit-before-descent directory traversal, constant-time live-descriptor
+  tracking, a bounded reopen budget, distinct pytest and unittest filename
+  discovery, zero-entry indented issue-template `contact_links`, bounded
+  Markdown line-break searches, and Markdown reference-definition handling.
+- Tightened reStructuredText demo URL targets, Markdown inline-image parsing,
+  statically disabled workflow conditions, root license-file selection, and
+  sanitized path-resolution failures; added regression coverage for every fix.
+- Expanded verification to 325 Python tests (one host-specific skip) and
+  retained 144 dependency-free Node tests; the self-audit remains 100/100.
+- Prepared with Codex/OpenAI assistance, with changes reviewed and verified
+  before release.
+
 ## 0.4.42 - 2027-01-02
 
 - Addressed the remaining 13 review findings on Awesome Copilot PR #7669 with
