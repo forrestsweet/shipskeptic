@@ -2,6 +2,24 @@
 
 All notable changes to ShipSkeptic are documented here.
 
+## 0.4.44 - 2027-01-02
+
+- Addressed 13 additional review findings on Awesome Copilot PR #7669 by
+  making reStructuredText reference parsing and indirect resolution linear and
+  memoized, tracking long PowerShell function signatures linearly, parsing
+  JavaScript and TypeScript function and method scopes without fixed signature
+  bounds, requiring complete JavaScript assertion calls, validating issue-form
+  body field types, bounding Markdown line-break lookups, dispatching visual
+  checks by README format, caching reference-image destination validation,
+  and documenting the evidence-redaction boundary.
+- Tightened JavaScript and TypeScript scope handling for generic functions,
+  object return types, anonymous generic functions, and nested
+  default-parameter functions.
+- Expanded verification to 332 Python tests (one host-specific skip) and
+  retained 144 dependency-free Node tests; the self-audit remains 100/100.
+- Prepared with Codex/OpenAI assistance, with changes reviewed and verified
+  before release.
+
 ## 0.4.43 - 2027-01-02
 
 - Addressed 12 review findings on Awesome Copilot PR #7669 with

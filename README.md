@@ -65,7 +65,7 @@ python3 -m unittest discover -s tests -v
 node --test tests/site.test.mjs
 ```
 
-The 325-test Python suite covers the local scanner, CLI, GitHub Action,
+The 332-test Python suite covers the local scanner, CLI, GitHub Action,
 redaction, and fixtures. CI runs it on Ubuntu Python 3.9-3.13 and runs the
 platform-independent subset plus native fail-closed checks on Windows Python
 3.13; tests that require POSIX root-anchored reads are skipped there. The
@@ -94,7 +94,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: shipskeptic
-        uses: forrestsweet/shipskeptic@v0.4.43
+        uses: forrestsweet/shipskeptic@v0.4.44
         with:
           path: "."
           min-score: 90
